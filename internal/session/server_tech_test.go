@@ -178,7 +178,7 @@ func TestRelayIsAudited(t *testing.T) {
 	env := testenv.Start(t, session.DefaultConfig())
 	car, tech, _ := startSession(t, env, vin, "alice-token")
 	roundTrip(t, car, tech)
-	want := []string{`"time":`, `"msg":"relay"`, `"technician":"Alice Technician"`, `"vin":"TSTCAR00000000001"`, `"method":"GET"`, `"path":"` + faultsPath + `"`}
+	want := []string{`"time":`, `"msg":"relay"`, `"technician":"Alice Technician"`, `"sub":"tech-1"`, `"vin":"TSTCAR00000000001"`, `"method":"GET"`, `"path":"` + faultsPath + `"`}
 	for _, line := range strings.Split(env.Log.String(), "\n") {
 		found := true
 		for _, w := range want {
@@ -196,6 +196,13 @@ func TestCarEndReachesTechnician(t *testing.T) {
 	car, tech, _ := startSession(t, env, vin, "alice-token")
 	testenv.Send(t, car, protocol.Message{Type: protocol.TypeEnd, Reason: protocol.ReasonNotParked})
 	expectEnded(t, tech, protocol.ReasonNotParked)
+}
+
+func TestCarEndWithUnknownReasonIsCarDisconnected(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	car, tech, _ := startSession(t, env, vin, "alice-token")
+	testenv.Send(t, car, protocol.Message{Type: protocol.TypeEnd, Reason: "bogus"})
+	expectEnded(t, tech, protocol.ReasonCarDisconnected)
 }
 
 func TestTechnicianLeavingEndsCarSession(t *testing.T) {

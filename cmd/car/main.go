@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -104,7 +105,7 @@ func main() {
 			c.Gear = "P"
 		case "battery":
 			v, err := strconv.ParseFloat(strings.Join(f[1:], ""), 64)
-			if len(f) != 2 || err != nil {
+			if len(f) != 2 || err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 				fmt.Println("Usage: battery <volts>")
 			} else if isRunning() {
 				fmt.Println("Cannot change the battery during a session")

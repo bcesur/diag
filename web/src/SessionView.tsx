@@ -50,7 +50,8 @@ export default function SessionView({
     const base = `/sovd/v1/components/${id}`
     const path = resource === 'faults' ? `${base}/faults` : resource === 'data' ? `${base}/data` : `${base}/data/${item}`
     const [next, msg] = addRequest(stateRef.current, path)
-    setState(next)
+    // append only the new exchange, so a queued response update is kept
+    setState((s) => ({ ...s, exchanges: [...s.exchanges, next.exchanges[next.exchanges.length - 1]] }))
     conn.current?.send(msg)
   }
 

@@ -33,7 +33,7 @@ func (c *Car) CanStart() error {
 	if c.Gear != "P" {
 		return ErrNotParked
 	}
-	if c.BatteryVolts < MinBatteryVolts {
+	if !(c.BatteryVolts >= MinBatteryVolts) { // not <, so NaN fails
 		return ErrLowBattery
 	}
 	return nil

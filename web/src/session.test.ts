@@ -78,6 +78,13 @@ test('a drop before ended reports connection_lost', () => {
   expect(onMessage).toHaveBeenCalledWith({ type: 'error', error: 'connection_lost' })
 })
 
+test('frames after ended are ignored', () => {
+  const { sock, onMessage } = open()
+  sock.onmessage!({ data: JSON.stringify({ type: 'ended', reason: 'owner_ended' }) })
+  sock.onmessage!({ data: JSON.stringify({ type: 'joined', vin: 'V', technician: 'T' }) })
+  expect(onMessage).toHaveBeenCalledTimes(1)
+})
+
 test('no connection_lost after ended or close()', () => {
   const a = open()
   a.sock.onmessage!({ data: JSON.stringify({ type: 'ended', reason: 'owner_ended' }) })

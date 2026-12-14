@@ -57,6 +57,7 @@ type carConn struct {
 	expiry   *time.Timer     // ends the connection with code_expired
 	tech     *websocket.Conn // the linked technician; nil while waiting, never changed once set
 	techName string
+	techSub  string
 }
 
 func NewServer(cfg Config) *Server {
@@ -121,6 +122,7 @@ func (s *Server) serveCar(w http.ResponseWriter, r *http.Request) {
 // its technician. It reads the whole time, because the library notices a peer's close
 // only during a read. It returns the reason to give the technician.
 func (s *Server) readCar(ctx context.Context, c *carConn) string {
+	// shortcut: no WebSocket ping, so a silently dropped mobile connection is noticed only by TCP keepalive (minutes); add a ping loop before running over real networks
 	for {
 		m, err := readMsg(ctx, c.ws)
 		if err != nil {
@@ -131,6 +133,9 @@ func (s *Server) readCar(ctx context.Context, c *carConn) string {
 		s.mu.Unlock()
 		switch {
 		case m.Type == protocol.TypeEnd:
+			if m.Reason != protocol.ReasonOwnerEnded && m.Reason != protocol.ReasonNotParked {
+				return protocol.ReasonCarDisconnected
+			}
 			return m.Reason
 		case tech != nil && (m.Type == protocol.TypeSnapshot || m.Type == protocol.TypeResponse):
 			send(tech, m)
@@ -147,7 +152,7 @@ func (s *Server) endTech(c *carConn, reason string) {
 	if c.tech == nil {
 		return
 	}
-	s.log.Info("session_ended", "vin", c.vin, "technician", c.techName, "reason", reason)
+	s.log.Info("session_ended", "vin", c.vin, "technician", c.techName, "sub", c.techSub, "reason", reason)
 	go end(c.tech, reason)
 }
 
@@ -170,9 +175,10 @@ func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // no join in time, or the technician left
 	}
-	c, name, fail := s.link(ctx, ws, m)
+	c, tech, fail := s.link(ctx, ws, m)
+	name := tech.Name
 	if fail != "" {
-		s.log.Info("join_failed", "technician", name, "error", fail)
+		s.log.Info("join_failed", "technician", name, "sub", tech.Subject, "error", fail)
 		send(ws, protocol.Message{Type: protocol.TypeError, Error: fail})
 		return
 	}
@@ -181,7 +187,7 @@ func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
 	send(ws, protocol.Message{Type: protocol.TypeJoined, VIN: c.vin, Technician: name})
 	send(c.ws, protocol.Message{Type: protocol.TypeSnapshotRequest})
 
-	s.relay(ctx, ws, c, name)
+	s.relay(ctx, ws, c, tech)
 
 	s.mu.Lock()
 	mine := s.cars[c.vin] == c // else the car's side or a replacement ended it
@@ -190,37 +196,38 @@ func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if mine {
-		s.log.Info("session_ended", "vin", c.vin, "technician", name, "reason", protocol.ReasonTechnicianLeft)
+		s.log.Info("session_ended", "vin", c.vin, "technician", name, "sub", tech.Subject, "reason", protocol.ReasonTechnicianLeft)
 		go end(c.ws, protocol.ReasonTechnicianLeft)
 	}
 }
 
 // link verifies m's token, redeems its code and links ws to that car. On failure it
-// returns the protocol error to send, with the technician's name if known.
-func (s *Server) link(ctx context.Context, ws *websocket.Conn, m protocol.Message) (*carConn, string, string) {
+// returns the protocol error to send, with the technician if known.
+func (s *Server) link(ctx context.Context, ws *websocket.Conn, m protocol.Message) (*carConn, auth.Technician, string) {
 	if m.Type != protocol.TypeJoin {
-		return nil, "", protocol.ErrBadMessage
+		return nil, auth.Technician{}, protocol.ErrBadMessage
 	}
 	tech, err := s.cfg.Verifier.Verify(ctx, m.Token)
 	if err != nil {
-		return nil, "", protocol.ErrUnauthorized
+		return nil, auth.Technician{}, protocol.ErrUnauthorized
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	vin, err := s.codes.Redeem(tech.Subject, m.Code)
 	if err != nil {
-		return nil, tech.Name, err.Error() // the texts equal the protocol error values
+		return nil, tech, err.Error() // the texts equal the protocol error values
 	}
 	c := s.cars[vin] // a valid code always belongs to s.cars[vin], which is waiting
 	c.expiry.Stop()
-	c.tech, c.techName = ws, tech.Name
-	s.log.Info("session_started", "vin", vin, "technician", tech.Name) // under mu, so it precedes session_ended
-	return c, tech.Name, ""
+	c.tech, c.techName, c.techSub = ws, tech.Name, tech.Subject
+	s.log.Info("session_started", "vin", vin, "technician", tech.Name, "sub", tech.Subject) // under mu, so it precedes session_ended
+	return c, tech, ""
 }
 
 // relay forwards the technician's allowed requests to c until the technician leaves or
 // sends something other than a request.
-func (s *Server) relay(ctx context.Context, ws *websocket.Conn, c *carConn, name string) {
+func (s *Server) relay(ctx context.Context, ws *websocket.Conn, c *carConn, tech auth.Technician) {
+	// shortcut: no WebSocket ping, so a silently dropped mobile connection is noticed only by TCP keepalive (minutes); add a ping loop before running over real networks
 	for {
 		m, err := readMsg(ctx, ws)
 		if err != nil {
@@ -231,11 +238,11 @@ func (s *Server) relay(ctx context.Context, ws *websocket.Conn, c *carConn, name
 			return
 		}
 		if !Allowed(m.Method, m.Path) {
-			s.log.Info("relay_denied", "technician", name, "vin", c.vin, "method", m.Method, "path", m.Path)
+			s.log.Info("relay_denied", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "method", m.Method, "path", m.Path)
 			send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusForbidden, Body: json.RawMessage(`{"error":"not allowed"}`)})
 			continue
 		}
-		s.log.Info("relay", "technician", name, "vin", c.vin, "method", m.Method, "path", m.Path)
+		s.log.Info("relay", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "method", m.Method, "path", m.Path)
 		send(c.ws, protocol.Message{Type: protocol.TypeRequest, ID: m.ID, Method: m.Method, Path: m.Path})
 	}
 }

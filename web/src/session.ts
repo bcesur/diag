@@ -61,6 +61,7 @@ export function openSession(
   let finished = false // ended/error seen, or the caller closed
   ws.onopen = () => ws.send(JSON.stringify({ type: 'join', token, code }))
   ws.onmessage = (e) => {
+    if (finished) return
     const m: Message = JSON.parse(e.data)
     if (m.type === 'ended' || m.type === 'error') finished = true
     onMessage(m)

@@ -163,7 +163,7 @@ Nothing else from AWS is needed for the PoC. What it can't show realistically: r
 
 ## Run the PoC
 
-Install the prerequisites and start Docker:
+Install Go 1.27 or newer and Node.js with npm, then install the other prerequisites and start Docker:
 
 ```bash
 brew install colima docker awscli && colima start
@@ -175,11 +175,15 @@ Start Floci with a test user pool (re-run it after Floci restarts, because it ke
 scripts/dev-floci.sh
 ```
 
+Re-running `scripts/dev-floci.sh` creates a new pool and client, so restart the session service (and the web dev server) and sign in again.
+
 Create the test certificates:
 
 ```bash
 go run ./cmd/devcerts
 ```
+
+Re-running `go run ./cmd/devcerts` creates a new CA, so restart the session service and the car afterwards.
 
 Terminal A, the session service:
 
@@ -196,7 +200,7 @@ go run ./cmd/car
 Terminal C, the web app. Open http://localhost:5173 and sign in as `alice` / `Diag-Test-2026!`, then enter the code:
 
 ```bash
-cd web && npm run dev
+cd web && npm install && npm run dev
 ```
 
 The web app shows `TSTCAR00000000001` and its components. In the car console, `drive` ends the session and `park` makes the car ready for a new `start`.

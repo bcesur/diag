@@ -10,6 +10,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       // changeOrigin stays unset so the service's same-origin check sees matching Origin and Host
+      // a web app served from a different origin than the service also needs the service to allow that origin (websocket.AcceptOptions.OriginPatterns)
       // shortcut: dev proxy skips the server-cert check; a deployed web app connects straight to wss:// with a public certificate
       '/tech': { target: 'https://localhost:8444', ws: true, secure: false },
     },

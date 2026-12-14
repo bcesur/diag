@@ -3,6 +3,7 @@ package car_test
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,12 @@ func TestOwnerEndsSession(t *testing.T) {
 	}
 	if r := <-done; r.err != nil || r.reason != protocol.ReasonOwnerEnded {
 		t.Fatalf("RunSession = %q, %v", r.reason, r.err)
+	}
+}
+
+func TestCanStartRejectsNaNBattery(t *testing.T) {
+	c := car.Car{Gear: "P", BatteryVolts: math.NaN()}
+	if err := c.CanStart(); !errors.Is(err, car.ErrLowBattery) {
+		t.Fatalf("err = %v, want ErrLowBattery", err)
 	}
 }

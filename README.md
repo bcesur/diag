@@ -2,7 +2,7 @@
 
 A proof of concept for live remote diagnosis: the owner starts a session in the parked car, the technician joins with a one-time code, and a session service relays SOVD requests between the technician's browser and the car. Every session opens with a fault snapshot.
 
-> Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core. The same content, with hand-drawn diagrams, is in [remote-diagnosis-architecture.html](remote-diagnosis-architecture.html).
+> Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core. The architecture, with hand-drawn diagrams, is also in [remote-diagnosis-architecture.html](remote-diagnosis-architecture.html).
 
 - [Overview](#overview)
 - [Seven decisions shape the design](#seven-decisions-shape-the-design)
@@ -11,6 +11,7 @@ A proof of concept for live remote diagnosis: the owner starts a session in the 
 - [Production adds the always-on channel](#production-adds-the-always-on-channel)
 - [Open questions](#open-questions)
 - [What the prototype needs](#what-the-prototype-needs)
+- [Run the PoC](#run-the-poc)
 
 ## Overview
 
@@ -159,3 +160,43 @@ Production keeps the PoC's session connection and adds the always-on channel the
 | **Web app** | Sign-in, code entry, the snapshot view and a panel for live requests |
 
 Nothing else from AWS is needed for the PoC. What it can't show realistically: real carmaker certificates and mobile-network delays.
+
+## Run the PoC
+
+Install the prerequisites and start Docker:
+
+```bash
+brew install colima docker awscli && colima start
+```
+
+Start Floci with a test user pool (re-run it after Floci restarts, because it keeps its data in memory):
+
+```bash
+scripts/dev-floci.sh
+```
+
+Create the test certificates:
+
+```bash
+go run ./cmd/devcerts
+```
+
+Terminal A, the session service:
+
+```bash
+set -a; source .env; set +a; go run ./cmd/session
+```
+
+Terminal B, the simulated car. Type `start` in its console; it prints `Code: NNNNNN (valid until HH:MM)`:
+
+```bash
+go run ./cmd/car
+```
+
+Terminal C, the web app. Open http://localhost:5173 and sign in as `alice` / `Diag-Test-2026!`, then enter the code:
+
+```bash
+cd web && npm run dev
+```
+
+The web app shows `TSTCAR00000000001` and its components. In the car console, `drive` ends the session and `park` makes the car ready for a new `start`.

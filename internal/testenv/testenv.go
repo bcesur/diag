@@ -108,17 +108,19 @@ func Start(t *testing.T, cfg session.Config) *Env {
 	return env
 }
 
+// CarTLS returns a client config for the car vin: a certificate whose Common Name is vin, and the test CA as root.
+func (e *Env) CarTLS(vin string) *tls.Config {
+	cert, err := e.CA.IssueClient(vin)
+	if err != nil {
+		panic(err)
+	}
+	return &tls.Config{RootCAs: e.CA.Pool(), Certificates: []tls.Certificate{cert}}
+}
+
 // DialCar connects as the car vin, presenting a client certificate whose Common Name is vin.
 func (e *Env) DialCar(t *testing.T, vin string) *websocket.Conn {
 	t.Helper()
-	cert, err := e.CA.IssueClient(vin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs:      e.CA.Pool(),
-		Certificates: []tls.Certificate{cert},
-	}}}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: e.CarTLS(vin)}}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, e.CarURL, &websocket.DialOptions{HTTPClient: client})

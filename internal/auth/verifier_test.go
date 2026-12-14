@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,26 +127,59 @@ func TestNameFallsBackToUsername(t *testing.T) {
 	}
 }
 
-func TestRejected(t *testing.T) {
+// rejects asserts Verify fails for the given claim overrides, with an error matching check.
+func rejects(t *testing.T, over map[string]any, check func(error) bool) {
+	t.Helper()
 	issuer, sign := fakeIssuer(t)
-	v := newTestVerifier(t, issuer)
+	got, err := newTestVerifier(t, issuer).Verify(context.Background(), sign(over))
+	if err == nil {
+		t.Fatalf("accepted: %+v", got)
+	}
+	if !check(err) {
+		t.Fatalf("rejected for the wrong reason: %v", err)
+	}
+}
+
+func TestExpiredTokenRejected(t *testing.T) {
+	rejects(t, map[string]any{"exp": time.Now().Add(-time.Minute).Unix()},
+		func(err error) bool { return errors.Is(err, jwt.TokenExpiredError()) })
+}
+
+func TestMissingExpRejected(t *testing.T) {
+	rejects(t, map[string]any{"exp": nil},
+		func(err error) bool { return strings.Contains(err.Error(), "exp") })
+}
+
+func TestWrongAudienceRejected(t *testing.T) {
+	rejects(t, map[string]any{"aud": "other-client"},
+		func(err error) bool { return errors.Is(err, jwt.InvalidAudienceError()) })
+}
+
+func TestAccessTokenRejected(t *testing.T) {
+	rejects(t, map[string]any{"token_use": "access"},
+		func(err error) bool { return strings.Contains(err.Error(), "token_use") })
+}
+
+func TestOtherIssuerRejected(t *testing.T) {
+	rejects(t, map[string]any{"iss": "http://evil.test/pool"},
+		func(err error) bool { return errors.Is(err, jwt.InvalidIssuerError()) })
+}
+
+func TestForeignKeyRejected(t *testing.T) {
+	issuer, _ := fakeIssuer(t)
 	other, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases := map[string]string{
-		"expired":        sign(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()}),
-		"wrong audience": sign(map[string]any{"aud": "other-client"}),
-		"access token":   sign(map[string]any{"token_use": "access"}),
-		"other issuer":   sign(map[string]any{"iss": "http://evil.test/pool"}),
-		"foreign key":    signWith(t, other, issuer, nil),
-		"garbage":        "not-a-token",
+	_, err = newTestVerifier(t, issuer).Verify(context.Background(), signWith(t, other, issuer, nil))
+	if err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("want a signature error, got %v", err)
 	}
-	for name, tok := range cases {
-		t.Run(name, func(t *testing.T) {
-			if got, err := v.Verify(context.Background(), tok); err == nil {
-				t.Fatalf("accepted: %+v", got)
-			}
-		})
+}
+
+func TestGarbageRejected(t *testing.T) {
+	issuer, _ := fakeIssuer(t)
+	if _, err := newTestVerifier(t, issuer).Verify(context.Background(), "not-a-token"); err == nil {
+		t.Fatal("accepted garbage")
 	}
 }

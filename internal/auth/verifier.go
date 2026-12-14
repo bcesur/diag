@@ -47,7 +47,9 @@ func (v *Verifier) Verify(ctx context.Context, idToken string) (Technician, erro
 		jwt.WithIssuer(v.issuer),
 		jwt.WithAudience(v.clientID),
 		jwt.WithClaimValue("token_use", "id"),
+		jwt.WithRequiredClaim("exp"),
 		jwt.WithValidate(true),
+		jwt.WithContext(ctx),
 	)
 	if err != nil {
 		return Technician{}, fmt.Errorf("invalid token: %w", err)

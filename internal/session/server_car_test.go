@@ -70,3 +70,13 @@ func TestSecondCarConnectionReplacesFirst(t *testing.T) {
 		t.Fatalf("c1 got %q %q, want ended replaced", m.Type, m.Reason)
 	}
 }
+
+func TestWaitingCarEndLogsCarLeft(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	car := env.DialCar(t, vin)
+	if m := testenv.Recv(t, car); m.Type != protocol.TypeCode {
+		t.Fatalf("Type = %q, want code", m.Type)
+	}
+	testenv.Send(t, car, protocol.Message{Type: protocol.TypeEnd, Reason: protocol.ReasonOwnerEnded})
+	env.WaitLog(t, `"msg":"car_left"`)
+}

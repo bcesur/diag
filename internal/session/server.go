@@ -105,8 +105,8 @@ func (s *Server) serveCar(w http.ResponseWriter, r *http.Request) {
 		s.codes.Revoke(c.vin)
 	}
 	s.mu.Unlock()
-	ws.Close(websocket.StatusNormalClosure, "")
 	s.log.Info("car_left", "vin", c.vin)
+	ws.Close(websocket.StatusNormalClosure, "") // may wait ~5s for a car that has stopped reading
 }
 
 // readCar reads c until it closes. It reads the whole time, because the
@@ -133,7 +133,7 @@ func (s *Server) readCar(ctx context.Context, c *carConn) {
 // expire ends c with code_expired if it is still waiting.
 func (s *Server) expire(c *carConn) {
 	s.mu.Lock()
-	waiting := s.cars[c.vin] == c
+	waiting := s.cars[c.vin] == c // Task 7: also require "not linked"; a fired timer can beat Stop()
 	if waiting {
 		delete(s.cars, c.vin)
 		s.codes.Revoke(c.vin)

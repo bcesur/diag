@@ -1,0 +1,150 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v3/jwt"
+)
+
+// fakeIssuer serves a Floci-like JWKS (kid, alg RS256, use sig) and returns a
+// signer for claims. The signer overrides default claims; a nil value deletes one.
+func fakeIssuer(t *testing.T) (string, func(map[string]any) string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := jwk.Import(key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub.Set(jwk.KeyIDKey, "test-key")
+	pub.Set(jwk.AlgorithmKey, jwa.RS256())
+	pub.Set(jwk.KeyUsageKey, "sig")
+	set := jwk.NewSet()
+	set.AddKey(pub)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pool/.well-known/jwks.json" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(set)
+	}))
+	t.Cleanup(srv.Close)
+	issuer := srv.URL + "/pool"
+
+	return issuer, func(over map[string]any) string {
+		return signWith(t, key, issuer, over)
+	}
+}
+
+func signWith(t *testing.T, key *rsa.PrivateKey, issuer string, over map[string]any) string {
+	t.Helper()
+	claims := map[string]any{
+		"iss": issuer, "aud": "test-client", "token_use": "id", "sub": "tech-1",
+		"name": "Alice Technician", "email": "alice@workshop.test",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	}
+	for k, v := range over {
+		if v == nil {
+			delete(claims, k)
+		} else {
+			claims[k] = v
+		}
+	}
+	tok := jwt.New()
+	for k, v := range claims {
+		if err := tok.Set(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	priv, err := jwk.Import(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv.Set(jwk.KeyIDKey, "test-key")
+	signed, err := jwt.Sign(tok, jwt.WithKey(jwa.RS256(), priv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(signed)
+}
+
+func newTestVerifier(t *testing.T, issuer string) *Verifier {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	v, err := NewVerifier(ctx, issuer, "test-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestValidIDToken(t *testing.T) {
+	issuer, sign := fakeIssuer(t)
+	got, err := newTestVerifier(t, issuer).Verify(context.Background(), sign(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Technician{Subject: "tech-1", Name: "Alice Technician"}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestNameFallsBackToEmail(t *testing.T) {
+	issuer, sign := fakeIssuer(t)
+	got, err := newTestVerifier(t, issuer).Verify(context.Background(), sign(map[string]any{"name": nil}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "alice@workshop.test" {
+		t.Fatalf("Name = %q, want the email", got.Name)
+	}
+}
+
+func TestNameFallsBackToUsername(t *testing.T) {
+	issuer, sign := fakeIssuer(t)
+	got, err := newTestVerifier(t, issuer).Verify(context.Background(),
+		sign(map[string]any{"name": nil, "email": nil, "cognito:username": "alice"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "alice" {
+		t.Fatalf("Name = %q, want alice", got.Name)
+	}
+}
+
+func TestRejected(t *testing.T) {
+	issuer, sign := fakeIssuer(t)
+	v := newTestVerifier(t, issuer)
+	other, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"expired":        sign(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()}),
+		"wrong audience": sign(map[string]any{"aud": "other-client"}),
+		"access token":   sign(map[string]any{"token_use": "access"}),
+		"other issuer":   sign(map[string]any{"iss": "http://evil.test/pool"}),
+		"foreign key":    signWith(t, other, issuer, nil),
+		"garbage":        "not-a-token",
+	}
+	for name, tok := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got, err := v.Verify(context.Background(), tok); err == nil {
+				t.Fatalf("accepted: %+v", got)
+			}
+		})
+	}
+}

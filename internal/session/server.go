@@ -43,17 +43,20 @@ type Server struct {
 	log   *slog.Logger
 	codes *CodeBook
 
-	// mu covers cars and the carConn fields, and is held across Issue and Revoke so
-	// that a VIN's valid code always belongs to s.cars[vin]. Never send while holding it.
+	// mu covers cars and the carConn fields, and is held across Issue, Redeem and Revoke
+	// so that a VIN's valid code always belongs to s.cars[vin]. Never send while holding it.
+	// Whoever removes a car from cars under mu owns that ending: it alone notifies both sides.
 	mu   sync.Mutex
-	cars map[string]*carConn // vin -> current connection
+	cars map[string]*carConn // vin -> current connection, waiting or linked
 }
 
-// carConn is one car connection, waiting for a technician while expiry runs.
+// carConn is one car connection: waiting for a technician while expiry runs, then linked.
 type carConn struct {
-	vin    string
-	ws     *websocket.Conn
-	expiry *time.Timer // ends the connection with code_expired
+	vin      string
+	ws       *websocket.Conn
+	expiry   *time.Timer     // ends the connection with code_expired
+	tech     *websocket.Conn // the linked technician; nil while waiting, never changed once set
+	techName string
 }
 
 func NewServer(cfg Config) *Server {
@@ -91,49 +94,166 @@ func (s *Server) serveCar(w http.ResponseWriter, r *http.Request) {
 	c.expiry = time.AfterFunc(s.cfg.CodeTTL, func() { s.expire(c) })
 	s.mu.Unlock()
 
-	if old != nil {
-		go end(old.ws, protocol.ReasonReplaced) // its own read loop then cleans it up
+	if old != nil { // its own read loop then cleans it up
+		go end(old.ws, protocol.ReasonReplaced)
+		s.endTech(old, protocol.ReasonReplaced)
 	}
 	send(ws, protocol.Message{Type: protocol.TypeCode, Code: code, ExpiresAt: expires})
 
-	s.readCar(r.Context(), c)
+	reason := s.readCar(r.Context(), c)
 
 	c.expiry.Stop()
 	s.mu.Lock()
-	if s.cars[c.vin] == c { // a replacement owns the VIN's newer code
+	mine := s.cars[c.vin] == c // else expiry, a replacement or the technician's side ended it
+	if mine {
 		delete(s.cars, c.vin)
 		s.codes.Revoke(c.vin)
 	}
 	s.mu.Unlock()
+	if mine {
+		s.endTech(c, reason)
+	}
 	s.log.Info("car_left", "vin", c.vin)
 	ws.Close(websocket.StatusNormalClosure, "") // may wait ~5s for a car that has stopped reading
 }
 
-// readCar reads c until it closes. It reads the whole time, because the
-// library notices a peer's close only during a read.
-func (s *Server) readCar(ctx context.Context, c *carConn) {
+// readCar reads c until it closes, forwarding a linked car's snapshot and responses to
+// its technician. It reads the whole time, because the library notices a peer's close
+// only during a read. It returns the reason to give the technician.
+func (s *Server) readCar(ctx context.Context, c *carConn) string {
 	for {
-		_, data, err := c.ws.Read(ctx) // not wsjson.Read: it closes the socket on bad JSON
+		m, err := readMsg(ctx, c.ws)
+		if err != nil {
+			return protocol.ReasonCarDisconnected
+		}
+		s.mu.Lock()
+		tech := c.tech
+		s.mu.Unlock()
+		switch {
+		case m.Type == protocol.TypeEnd:
+			return m.Reason
+		case tech != nil && (m.Type == protocol.TypeSnapshot || m.Type == protocol.TypeResponse):
+			send(tech, m)
+		default: // a waiting car may send only end; bad JSON has no type
+			return protocol.ReasonCarDisconnected
+		}
+	}
+}
+
+// endTech ends c's session, if linked, by sending its technician ended{reason}.
+// Call it only after removing c from s.cars under s.mu: that makes the caller the
+// ending's owner and freezes c.tech, since link only sets it on a current car.
+func (s *Server) endTech(c *carConn, reason string) {
+	if c.tech == nil {
+		return
+	}
+	s.log.Info("session_ended", "vin", c.vin, "technician", c.techName, "reason", reason)
+	go end(c.tech, reason)
+}
+
+// TechHandler is the WebSocket at /tech. The technician's first message must be join.
+func (s *Server) TechHandler() http.Handler {
+	return http.HandlerFunc(s.serveTech)
+}
+
+func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, nil) // keeps the default same-origin check
+	if err != nil {
+		return // Accept has answered the request
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+	ctx := r.Context()
+
+	jctx, cancel := context.WithTimeout(ctx, s.cfg.JoinTimeout)
+	m, err := readMsg(jctx, ws)
+	cancel()
+	if err != nil {
+		return // no join in time, or the technician left
+	}
+	c, name, fail := s.link(ctx, ws, m)
+	if fail != "" {
+		s.log.Info("join_failed", "technician", name, "error", fail)
+		send(ws, protocol.Message{Type: protocol.TypeError, Error: fail})
+		return
+	}
+	// joined goes out before snapshot_request, so the snapshot can't overtake it.
+	send(c.ws, protocol.Message{Type: protocol.TypeStarted, Technician: name})
+	send(ws, protocol.Message{Type: protocol.TypeJoined, VIN: c.vin, Technician: name})
+	send(c.ws, protocol.Message{Type: protocol.TypeSnapshotRequest})
+
+	s.relay(ctx, ws, c, name)
+
+	s.mu.Lock()
+	mine := s.cars[c.vin] == c // else the car's side or a replacement ended it
+	if mine {
+		delete(s.cars, c.vin)
+	}
+	s.mu.Unlock()
+	if mine {
+		s.log.Info("session_ended", "vin", c.vin, "technician", name, "reason", protocol.ReasonTechnicianLeft)
+		go end(c.ws, protocol.ReasonTechnicianLeft)
+	}
+}
+
+// link verifies m's token, redeems its code and links ws to that car. On failure it
+// returns the protocol error to send, with the technician's name if known.
+func (s *Server) link(ctx context.Context, ws *websocket.Conn, m protocol.Message) (*carConn, string, string) {
+	if m.Type != protocol.TypeJoin {
+		return nil, "", protocol.ErrBadMessage
+	}
+	tech, err := s.cfg.Verifier.Verify(ctx, m.Token)
+	if err != nil {
+		return nil, "", protocol.ErrUnauthorized
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	vin, err := s.codes.Redeem(tech.Subject, m.Code)
+	if err != nil {
+		return nil, tech.Name, err.Error() // the texts equal the protocol error values
+	}
+	c := s.cars[vin] // a valid code always belongs to s.cars[vin], which is waiting
+	c.expiry.Stop()
+	c.tech, c.techName = ws, tech.Name
+	s.log.Info("session_started", "vin", vin, "technician", tech.Name) // under mu, so it precedes session_ended
+	return c, tech.Name, ""
+}
+
+// relay forwards the technician's allowed requests to c until the technician leaves or
+// sends something other than a request.
+func (s *Server) relay(ctx context.Context, ws *websocket.Conn, c *carConn, name string) {
+	for {
+		m, err := readMsg(ctx, ws)
 		if err != nil {
 			return
 		}
-		var m protocol.Message
-		if err := json.Unmarshal(data, &m); err != nil {
+		if m.Type != protocol.TypeRequest {
+			send(ws, protocol.Message{Type: protocol.TypeError, Error: protocol.ErrBadMessage})
 			return
 		}
-		switch m.Type {
-		case protocol.TypeEnd:
-			return
-		default: // a waiting car may send only end
-			return
+		if !Allowed(m.Method, m.Path) {
+			s.log.Info("relay_denied", "technician", name, "vin", c.vin, "method", m.Method, "path", m.Path)
+			send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusForbidden, Body: json.RawMessage(`{"error":"not allowed"}`)})
+			continue
 		}
+		s.log.Info("relay", "technician", name, "vin", c.vin, "method", m.Method, "path", m.Path)
+		send(c.ws, protocol.Message{Type: protocol.TypeRequest, ID: m.ID, Method: m.Method, Path: m.Path})
 	}
+}
+
+// readMsg returns the next message on ws. Bad JSON gives a message with no type.
+func readMsg(ctx context.Context, ws *websocket.Conn) (protocol.Message, error) {
+	_, data, err := ws.Read(ctx) // not wsjson.Read: it closes the socket on bad JSON
+	var m protocol.Message
+	if err == nil && json.Unmarshal(data, &m) != nil {
+		m = protocol.Message{}
+	}
+	return m, err
 }
 
 // expire ends c with code_expired if it is still waiting.
 func (s *Server) expire(c *carConn) {
 	s.mu.Lock()
-	waiting := s.cars[c.vin] == c // Task 7: also require "not linked"; a fired timer can beat Stop()
+	waiting := s.cars[c.vin] == c && c.tech == nil // a fired timer can beat Stop() in link
 	if waiting {
 		delete(s.cars, c.vin)
 		s.codes.Revoke(c.vin)

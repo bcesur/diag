@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"log"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/bcesur/diag/internal/auth"
 	"github.com/bcesur/diag/internal/devpki"
 	"github.com/bcesur/diag/internal/protocol"
 	"github.com/bcesur/diag/internal/session"
@@ -41,13 +43,30 @@ func (b *SafeBuffer) String() string {
 	return b.buf.String()
 }
 
-type Env struct {
-	CarURL string
-	CA     *devpki.CA
-	Log    *SafeBuffer
+type fakeVerifier map[string]auth.Technician
+
+func (f fakeVerifier) Verify(_ context.Context, token string) (auth.Technician, error) {
+	if t, ok := f[token]; ok {
+		return t, nil
+	}
+	return auth.Technician{}, errors.New("unknown token")
 }
 
-// Start serves a session.Server's car side over mTLS; cfg.Log is replaced by a JSON logger into Env.Log.
+// FakeVerifier accepts only "alice-token" and "bob-token".
+var FakeVerifier session.TokenVerifier = fakeVerifier{
+	"alice-token": {Subject: "tech-1", Name: "Alice Technician"},
+	"bob-token":   {Subject: "tech-2", Name: "Bob Technician"},
+}
+
+type Env struct {
+	CarURL  string
+	TechURL string
+	CA      *devpki.CA
+	Log     *SafeBuffer
+}
+
+// Start serves a session.Server's car side over mTLS and its technician side over plain TLS.
+// cfg.Log is replaced by a JSON logger into Env.Log, and a nil cfg.Verifier by FakeVerifier.
 func Start(t *testing.T, cfg session.Config) *Env {
 	t.Helper()
 	ca, err := devpki.NewCA("test CA")
@@ -60,6 +79,9 @@ func Start(t *testing.T, cfg session.Config) *Env {
 	}
 	env := &Env{CA: ca, Log: &SafeBuffer{}}
 	cfg.Log = slog.New(slog.NewJSONHandler(env.Log, nil))
+	if cfg.Verifier == nil {
+		cfg.Verifier = FakeVerifier
+	}
 	s := session.NewServer(cfg)
 
 	mux := http.NewServeMux()
@@ -74,6 +96,15 @@ func Start(t *testing.T, cfg session.Config) *Env {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	env.CarURL = "wss" + strings.TrimPrefix(srv.URL, "https") + "/car"
+
+	techMux := http.NewServeMux()
+	techMux.Handle("/tech", s.TechHandler())
+	techSrv := httptest.NewUnstartedServer(techMux)
+	techSrv.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}}
+	techSrv.Config.ErrorLog = log.New(env.Log, "", 0)
+	techSrv.StartTLS()
+	t.Cleanup(techSrv.Close)
+	env.TechURL = "wss" + strings.TrimPrefix(techSrv.URL, "https") + "/tech"
 	return env
 }
 
@@ -91,6 +122,20 @@ func (e *Env) DialCar(t *testing.T, vin string) *websocket.Conn {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, e.CarURL, &websocket.DialOptions{HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+	return c
+}
+
+// DialTech connects to the technician side, trusting the test CA.
+func (e *Env) DialTech(t *testing.T) *websocket.Conn {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: e.CA.Pool()}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, e.TechURL, &websocket.DialOptions{HTTPClient: client})
 	if err != nil {
 		t.Fatal(err)
 	}

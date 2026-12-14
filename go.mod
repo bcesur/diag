@@ -3,6 +3,7 @@ module github.com/bcesur/diag
 go 1.27.4
 
 require (
+	github.com/coder/websocket v1.8.16
 	github.com/lestrrat-go/httprc/v3 v3.0.6
 	github.com/lestrrat-go/jwx/v3 v3.5.1
 )

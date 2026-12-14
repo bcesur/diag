@@ -115,7 +115,7 @@ Each zone boundary is a trust boundary. The browser never talks to the car direc
 
 **Session service**
 - Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)
-- Codes work once, expire after 10 minutes and lock after a few wrong tries
+- Codes work once and expire after 10 minutes, and a few wrong tries lock out the technician
 - Relays only requests on a read-only list, and logs each one: who, which car, what and when
 
 **Car**
@@ -146,7 +146,7 @@ Production keeps the PoC's session connection and adds the always-on channel the
 3. **What delay per request is acceptable,** and what does a real car on a mobile network actually give?
 4. **How long can a session run with the ignition on** before it hits the battery limit?
 5. **What does the report say when a fault code points to several possible parts?**
-6. **How long should a code live,** and how many wrong tries lock it?
+6. **How long should a code live,** and how many wrong tries lock out a technician?
 
 ## What the prototype needs
 

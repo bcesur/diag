@@ -228,7 +228,7 @@ strong{font-weight:700}
 </figure>
 <div class="cols">
 <div><h3>Workshop</h3><ul><li>Technicians sign in with the company account and MFA</li><li>A code only works for a signed-in technician</li><li>Read-only requests in the PoC</li></ul></div>
-<div><h3>Session service</h3><ul><li>Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)</li><li>Codes work once, expire after 10 minutes and lock after a few wrong tries</li><li>Relays only requests on a read-only list, and logs each one: who, which car, what and when</li></ul></div>
+<div><h3>Session service</h3><ul><li>Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)</li><li>Codes work once and expire after 10 minutes, and a few wrong tries lock out the technician</li><li>Relays only requests on a read-only list, and logs each one: who, which car, what and when</li></ul></div>
 <div><h3>Car</h3><ul><li>Connects only when parked with enough battery</li><li>Shows who is connected; the owner can end it at any time</li><li>Closes the session as soon as it leaves Park</li><li>Answers only a fixed list of read requests</li></ul></div>
 </div>
 </div>
@@ -275,7 +275,7 @@ strong{font-weight:700}
 <li><strong>What delay per request is acceptable,</strong> and what does a real car on a mobile network actually give?</li>
 <li><strong>How long can a session run with the ignition on</strong> before it hits the battery limit?</li>
 <li><strong>What does the report say when a fault code points to several possible parts?</strong></li>
-<li><strong>How long should a code live,</strong> and how many wrong tries lock it?</li>
+<li><strong>How long should a code live,</strong> and how many wrong tries lock out a technician?</li>
 </ol>
 </div>
 </section>

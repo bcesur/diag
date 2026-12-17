@@ -102,3 +102,65 @@ func TestSnapshotHasFaultsAndVersions(t *testing.T) {
 		t.Fatalf("battery json = %s", b)
 	}
 }
+
+func TestNewParkedCarSignals(t *testing.T) {
+	status, body := do(t, "GET", "/sovd/v1/components/engine/data/short_term_fuel_trim")
+	if status != 200 || body["value"] != 6.5 || body["unit"] != "%" {
+		t.Fatalf("fuel trim: status %d body %v", status, body)
+	}
+	status, body = do(t, "GET", "/sovd/v1/components/brakes/data/lf_wheel_sensor_status")
+	if status != 200 || body["value"] != "open_circuit" {
+		t.Fatalf("lf wheel sensor: status %d body %v", status, body)
+	}
+	status, body = do(t, "GET", "/sovd/v1/components/battery/data/current_draw")
+	if status != 200 || body["value"] != -8.5 || body["unit"] != "A" {
+		t.Fatalf("current draw: status %d body %v", status, body)
+	}
+}
+
+func TestLiveValue(t *testing.T) {
+	volt := DataItem{ID: "voltage", Name: "Battery voltage", Value: 12.4, Unit: "V"}
+	v0, ok := LiveValue(volt, 0).(float64)
+	if !ok {
+		t.Fatalf("voltage live value type = %T, want float64", LiveValue(volt, 0))
+	}
+	changed := false
+	for tick := 0; tick < 10; tick++ {
+		v := LiveValue(volt, tick).(float64)
+		if v < 12.0 || v > 12.6 {
+			t.Fatalf("tick %d voltage = %v, out of [12.0, 12.6]", tick, v)
+		}
+		if v != v0 {
+			changed = true
+		}
+	}
+	if !changed {
+		t.Fatal("voltage did not vary across ticks")
+	}
+
+	misfire := DataItem{ID: "cylinder_1_misfire_count", Value: 0}
+	prev := -1
+	for tick := 0; tick < 10; tick++ {
+		cur := LiveValue(misfire, tick).(int)
+		if cur < prev {
+			t.Fatalf("misfire decreased at tick %d: %d < %d", tick, cur, prev)
+		}
+		prev = cur
+	}
+	if prev == 0 {
+		t.Fatal("misfire count never incremented across 10 ticks")
+	}
+
+	o2 := DataItem{ID: "o2_voltage", Value: 0.45, Unit: "V"}
+	for tick := 0; tick < 10; tick++ {
+		v := LiveValue(o2, tick).(float64)
+		if v < 0.10 || v > 0.90 {
+			t.Fatalf("tick %d o2_voltage = %v, out of [0.10, 0.90]", tick, v)
+		}
+	}
+
+	fluid := DataItem{ID: "brake_fluid_level", Value: "ok"}
+	if got := LiveValue(fluid, 5); got != "ok" {
+		t.Fatalf("string item changed to %v", got)
+	}
+}

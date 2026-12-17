@@ -16,6 +16,9 @@ const (
 	TypeJoined          = "joined"
 	TypeRequest         = "request"
 	TypeResponse        = "response"
+	TypeSubscribe       = "subscribe"
+	TypeSample          = "sample"
+	TypeUnsubscribe     = "unsubscribe"
 	TypeEnd             = "end"
 	TypeEnded           = "ended"
 	TypeError           = "error"
@@ -49,6 +52,8 @@ type Message struct {
 	ID         string          `json:"id,omitempty"`
 	Method     string          `json:"method,omitempty"`
 	Path       string          `json:"path,omitempty"`
+	IntervalMS int             `json:"interval_ms,omitempty"`
+	TS         string          `json:"ts,omitempty"`
 	Status     int             `json:"status,omitempty"`
 	Body       json.RawMessage `json:"body,omitempty"`
 	Components []Component     `json:"components,omitempty"`

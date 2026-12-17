@@ -1,5 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
-import { addRequest, initialState, openSession, reduce, type SessionState } from './session'
+import {
+  initialState,
+  MAX_STREAMS,
+  openSession,
+  reduce,
+  startStream,
+  stopStream,
+  type Phase,
+  type SessionState,
+} from './session'
+import Sparkline from './Sparkline'
+
+const KNOWN_ITEMS: Record<string, string[]> = {
+  engine: ['coolant_temp', 'engine_speed', 'short_term_fuel_trim', 'o2_voltage', 'cylinder_1_misfire_count'],
+  brakes: ['brake_fluid_level', 'brake_line_pressure', 'lf_wheel_sensor_status'],
+  battery: ['voltage', 'state_of_charge', 'current_draw'],
+}
+
+function streamLabel(path: string): string {
+  const parts = path.replace(/^\/sovd\/v1\/components\//, '').split('/')
+  return parts.length === 3 ? `${parts[0]} / ${parts[2]}` : path
+}
+
+function formatTime(ts?: string): string {
+  if (!ts) return 'waiting…'
+  const d = new Date(ts)
+  return Number.isNaN(d.getTime()) ? ts : d.toLocaleTimeString([], { hour12: false })
+}
 
 const BANNER: Record<string, string> = {
   owner_ended: 'The owner ended the session.',
@@ -13,6 +40,8 @@ const BANNER: Record<string, string> = {
   connection_lost: 'Lost the connection to the session service.',
 }
 
+const STATUS: Record<Phase, string> = { joining: 'Joining', live: 'Live', ended: 'Ended', error: 'Disconnected' }
+
 export default function SessionView({
   token,
   code,
@@ -25,12 +54,12 @@ export default function SessionView({
   onSignIn: () => void
 }) {
   const [state, setState] = useState<SessionState>(initialState)
-  const stateRef = useRef(state)
-  stateRef.current = state
+  const seq = useRef(0)
   const conn = useRef<ReturnType<typeof openSession>>(undefined)
   const [component, setComponent] = useState('')
   const [resource, setResource] = useState('faults')
   const [item, setItem] = useState('')
+  const [intervalMs, setIntervalMs] = useState(1000)
 
   useEffect(() => {
     let current = true // a late frame after cleanup must not touch the next screen
@@ -47,23 +76,57 @@ export default function SessionView({
   function send() {
     const id = component || state.snapshot?.[0]?.id
     if (!id) return
+    const trimmed = item.trim()
+    if (resource === 'item' && !trimmed) return
     const base = `/sovd/v1/components/${id}`
-    const path = resource === 'faults' ? `${base}/faults` : resource === 'data' ? `${base}/data` : `${base}/data/${item}`
-    const [next, msg] = addRequest(stateRef.current, path)
-    // append only the new exchange, so a queued response update is kept
-    setState((s) => ({ ...s, exchanges: [...s.exchanges, next.exchanges[next.exchanges.length - 1]] }))
-    conn.current?.send(msg)
+    const path = resource === 'faults' ? `${base}/faults` : resource === 'data' ? `${base}/data` : `${base}/data/${trimmed}`
+    const rid = `r${++seq.current}` // counted here, not from state, so two quick sends never share an id
+    setState((s) => ({ ...s, exchanges: [...s.exchanges, { id: rid, path }] }))
+    conn.current?.send({ type: 'request', id: rid, method: 'GET', path })
   }
+
+  function watch() {
+    const id = component || state.snapshot?.[0]?.id
+    const trimmed = item.trim()
+    if (!id || !trimmed || state.streams.length >= MAX_STREAMS) return
+    const path = `/sovd/v1/components/${id}/data/${trimmed}`
+    if (state.streams.some((st) => st.path === path)) return
+    const sid = `s${++seq.current}`
+    setState((s) => startStream(s, sid, path, intervalMs))
+    conn.current?.send({ type: 'subscribe', id: sid, path, interval_ms: intervalMs })
+  }
+
+  function unwatch(sid: string) {
+    setState((s) => stopStream(s, sid))
+    conn.current?.send({ type: 'unsubscribe', id: sid })
+  }
+
+  const activeComp = component || state.snapshot?.[0]?.id || ''
+  const trimmedItem = item.trim()
+  const watchPath = activeComp && trimmedItem ? `/sovd/v1/components/${activeComp}/data/${trimmedItem}` : ''
+  const canWatch =
+    resource === 'item' &&
+    trimmedItem !== '' &&
+    state.streams.length < MAX_STREAMS &&
+    !state.streams.some((st) => st.path === watchPath)
 
   const why = state.phase === 'ended' ? state.reason : state.phase === 'error' ? state.error : undefined
   const unauthorized = state.error === 'unauthorized'
 
   return (
-    <div>
-      <h1>{state.vin ?? 'Joining…'}</h1>
-      {state.technician && <p>Connected as {state.technician}</p>}
+    <div className="stack">
+      <header className="session-head">
+        <div>
+          <div className="title-row">
+            <h1 className="vin">{state.vin ?? 'Joining…'}</h1>
+            {state.vin && <span className={`status ${state.phase}`}>{STATUS[state.phase]}</span>}
+          </div>
+          {state.technician && <p className="lead">Connected as {state.technician}</p>}
+        </div>
+        {why === undefined && <button type="button" className="secondary" onClick={onAnother}>Leave session</button>}
+      </header>
       {why !== undefined && (
-        <div role="alert">
+        <div role="alert" className={state.phase === 'ended' ? 'notice' : undefined}>
           <p>{BANNER[why] ?? why}</p>
           {unauthorized ? (
             <button type="button" onClick={onSignIn}>Sign in again</button>
@@ -73,27 +136,38 @@ export default function SessionView({
         </div>
       )}
       {state.snapshot && (
-        <table>
-          <thead>
-            <tr><th>Component</th><th>Version</th><th>Faults</th></tr>
-          </thead>
-          <tbody>
-            {state.snapshot.map((c) => (
-              <tr key={c.id}>
-                <td>{c.name}</td>
-                <td>{c.version}</td>
-                <td>
-                  {c.faults.length === 0
-                    ? 'No faults'
-                    : c.faults.map((f) => <div key={f.code}>{f.code} {f.description} ({f.status})</div>)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <section className="card">
+          <h2>Fault snapshot</h2>
+          <table>
+            <thead>
+              <tr><th>Component</th><th>Version</th><th>Faults</th></tr>
+            </thead>
+            <tbody>
+              {state.snapshot.map((c) => (
+                <tr key={c.id}>
+                  <td className="name">{c.name}</td>
+                  <td className="mono muted">{c.version}</td>
+                  <td>
+                    {c.faults.length === 0 ? (
+                      <span className="ok">No faults</span>
+                    ) : (
+                      <ul className="faults">
+                        {c.faults.map((f) => (
+                          <li key={f.code} className="fault">
+                            <code>{f.code}</code> <span>{f.description}</span> <span className={`tag ${f.status}`}>{f.status}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
       {state.phase === 'live' && state.snapshot && (
-        <form onSubmit={(e) => { e.preventDefault(); send() }}>
+        <form className="card request" onSubmit={(e) => { e.preventDefault(); send() }}>
           <h2>Live request</h2>
           <label>
             Component
@@ -110,21 +184,89 @@ export default function SessionView({
             </select>
           </label>
           {resource === 'item' && (
-            <label>
-              Item id
-              <input value={item} onChange={(e) => setItem(e.target.value)} required />
-            </label>
+            <>
+              <label>
+                Item id
+                <input
+                  value={item}
+                  onChange={(e) => setItem(e.target.value)}
+                  list="known-items"
+                  placeholder="e.g. voltage"
+                  required
+                />
+                <datalist id="known-items">
+                  {(KNOWN_ITEMS[activeComp] ?? []).map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              </label>
+              <label>
+                Interval
+                <select value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))}>
+                  <option value={500}>500 ms</option>
+                  <option value={1000}>1000 ms</option>
+                  <option value={2000}>2000 ms</option>
+                </select>
+              </label>
+            </>
           )}
-          <button type="submit">Send</button>
+          <div className="request-actions">
+            <button type="submit">Send</button>
+            {resource === 'item' && (
+              <button type="button" className="secondary" onClick={watch} disabled={!canWatch}>
+                Watch
+              </button>
+            )}
+          </div>
         </form>
       )}
-      {state.exchanges.length > 0 && <h2>Exchanges</h2>}
-      {state.exchanges.map((e) => (
-        <div key={e.id}>
-          <p>GET {e.path} {e.status ?? 'waiting…'}</p>
-          {e.body !== undefined && <pre>{JSON.stringify(e.body, null, 2)}</pre>}
-        </div>
-      ))}
+      {state.streams.length > 0 && (
+        <section className="card" aria-live="polite">
+          <div className="streams-head">
+            <h2>Live streams</h2>
+            <span className="stream-meta">{state.streams.length} / {MAX_STREAMS} active</span>
+          </div>
+          <ul className="streams">
+            {state.streams.map((st) => (
+              <li key={st.id} className="stream-row">
+                <div>
+                  <div className="stream-name mono">{streamLabel(st.path)}</div>
+                  <div className="stream-meta">
+                    every {st.intervalMs} ms · {formatTime(st.ts)}
+                    {st.error && <span className="tag confirmed"> {st.error}</span>}
+                  </div>
+                </div>
+                <div className="stream-val">
+                  {st.value !== undefined ? String(st.value) : '—'}
+                  {st.unit && <span className="stream-unit">{st.unit}</span>}
+                </div>
+                <Sparkline values={st.history} label={`${streamLabel(st.path)} trend`} />
+                {state.phase === 'live' && (
+                  <button type="button" className="secondary" onClick={() => unwatch(st.id)}>
+                    Stop
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {state.exchanges.length > 0 && (
+        <section className="card">
+          <h2>Exchanges</h2>
+          <ol className="exchanges">
+            {state.exchanges.map((e) => (
+              <li key={e.id}>
+                <div className="exchange-line">
+                  <span className="method">GET</span> <code>{e.path}</code>{' '}
+                  <span className={`http ${e.status === undefined ? '' : e.status < 300 ? 'ok' : 'bad'}`}>{e.status ?? 'waiting…'}</span>
+                </div>
+                {e.body !== undefined && <pre>{JSON.stringify(e.body, null, 2)}</pre>}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
     </div>
   )
 }

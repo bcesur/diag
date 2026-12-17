@@ -22,6 +22,8 @@ export interface Message {
   id?: string
   method?: string
   path?: string
+  interval_ms?: number
+  ts?: string
   status?: number
   body?: unknown
   components?: Component[]

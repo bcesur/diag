@@ -2,11 +2,25 @@ import type { Component, Message } from './protocol'
 
 export type Phase = 'joining' | 'live' | 'ended' | 'error'
 
+export const MAX_STREAM_HISTORY = 30
+export const MAX_STREAMS = 5
+
 export interface Exchange {
   id: string
   path: string
   status?: number
   body?: unknown
+}
+
+export interface Stream {
+  id: string
+  path: string
+  intervalMs: number
+  value?: unknown
+  unit?: string
+  ts?: string
+  history: number[]
+  error?: string
 }
 
 export interface SessionState {
@@ -15,11 +29,20 @@ export interface SessionState {
   technician?: string
   snapshot?: Component[]
   exchanges: Exchange[]
+  streams: Stream[]
   reason?: string
   error?: string
 }
 
-export const initialState: SessionState = { phase: 'joining', exchanges: [] }
+export const initialState: SessionState = { phase: 'joining', exchanges: [], streams: [] }
+
+export function startStream(s: SessionState, id: string, path: string, intervalMs: number): SessionState {
+  return { ...s, streams: [...s.streams, { id, path, intervalMs, history: [] }] }
+}
+
+export function stopStream(s: SessionState, id: string): SessionState {
+  return { ...s, streams: s.streams.filter((st) => st.id !== id) }
+}
 
 export function reduce(s: SessionState, m: Message): SessionState {
   switch (m.type) {
@@ -27,13 +50,35 @@ export function reduce(s: SessionState, m: Message): SessionState {
       return { ...s, phase: 'live', vin: m.vin, technician: m.technician }
     case 'snapshot':
       return { ...s, snapshot: m.components }
-    case 'response':
+    case 'response': {
+      const exchanges = s.exchanges.map((e) =>
+        e.id === m.id ? { ...e, status: m.status, body: m.body } : e,
+      )
+      const isStreamError = (m.status ?? 0) >= 400 && s.streams.some((st) => st.id === m.id)
+      if (!isStreamError) return { ...s, exchanges }
+      const errBody = m.body as { error?: string } | undefined
+      const errMsg = errBody?.error || `Error (${m.status})`
       return {
         ...s,
-        exchanges: s.exchanges.map((e) =>
-          e.id === m.id ? { ...e, status: m.status, body: m.body } : e,
-        ),
+        exchanges,
+        streams: s.streams.map((st) => (st.id === m.id ? { ...st, error: errMsg } : st)),
       }
+    }
+    case 'sample': {
+      const body = m.body as { value?: unknown; unit?: string } | undefined
+      return {
+        ...s,
+        streams: s.streams.map((st) => {
+          if (st.id !== m.id) return st
+          const val = body?.value
+          const history =
+            typeof val === 'number' && Number.isFinite(val)
+              ? [...st.history, val].slice(-MAX_STREAM_HISTORY)
+              : st.history
+          return { ...st, value: val, unit: body?.unit ?? st.unit, ts: m.ts, history, error: undefined }
+        }),
+      }
+    }
     case 'ended':
       return { ...s, phase: 'ended', reason: m.reason }
     case 'error':
@@ -41,14 +86,6 @@ export function reduce(s: SessionState, m: Message): SessionState {
     default:
       return s
   }
-}
-
-export function addRequest(s: SessionState, path: string): [SessionState, Message] {
-  const id = `r${s.exchanges.length + 1}`
-  return [
-    { ...s, exchanges: [...s.exchanges, { id, path }] },
-    { type: 'request', id, method: 'GET', path },
-  ]
 }
 
 export function openSession(

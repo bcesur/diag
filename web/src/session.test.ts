@@ -1,6 +1,14 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Message } from './protocol'
-import { addRequest, initialState, openSession, reduce } from './session'
+import {
+  initialState,
+  MAX_STREAM_HISTORY,
+  openSession,
+  reduce,
+  startStream,
+  stopStream,
+  type SessionState,
+} from './session'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -21,13 +29,10 @@ test('snapshot is stored', () => {
 
 test('response fills its exchange', () => {
   const path = '/sovd/v1/components/engine/faults'
-  const [s1, msg] = addRequest(initialState, path)
-  expect(msg).toEqual({ type: 'request', id: 'r1', method: 'GET', path })
-  expect(initialState.exchanges).toHaveLength(0)
+  const s1: SessionState = { ...initialState, exchanges: [{ id: 'r1', path }] }
   const s2 = reduce(s1, { type: 'response', id: 'r1', status: 200, body: { items: [] } })
   expect(s2.exchanges[0].status).toBe(200)
   expect(s1.exchanges[0].status).toBeUndefined()
-  expect(addRequest(s2, path)[1].id).toBe('r2')
 })
 
 test('ended keeps the reason', () => {
@@ -95,4 +100,43 @@ test('no connection_lost after ended or close()', () => {
   b.session.close()
   b.sock.onclose!()
   expect(b.onMessage).not.toHaveBeenCalled()
+})
+
+test('startStream and sample update value, unit, ts, and capped numeric history', () => {
+  let s = startStream(initialState, 's1', '/sovd/v1/components/battery/data/voltage', 1000)
+  expect(s.streams).toHaveLength(1)
+  for (let i = 0; i < MAX_STREAM_HISTORY + 5; i++) {
+    s = reduce(s, {
+      type: 'sample',
+      id: 's1',
+      ts: `2026-12-18T00:00:${String(i).padStart(2, '0')}Z`,
+      body: { id: 'voltage', value: 12.0 + i * 0.01, unit: 'V' },
+    })
+  }
+  const st = s.streams[0]
+  expect(st.unit).toBe('V')
+  expect(st.value).toBeCloseTo(12.0 + (MAX_STREAM_HISTORY + 4) * 0.01)
+  expect(st.history).toHaveLength(MAX_STREAM_HISTORY)
+  expect(st.history[0]).toBeCloseTo(12.05)
+})
+
+test('non-numeric sample updates value and ts without growing numeric history', () => {
+  let s = startStream(initialState, 's1', '/sovd/v1/components/brakes/data/lf_wheel_sensor_status', 1000)
+  s = reduce(s, {
+    type: 'sample',
+    id: 's1',
+    ts: '2026-12-18T00:00:01Z',
+    body: { id: 'lf_wheel_sensor_status', value: 'open_circuit', unit: '' },
+  })
+  expect(s.streams[0].value).toBe('open_circuit')
+  expect(s.streams[0].ts).toBe('2026-12-18T00:00:01Z')
+  expect(s.streams[0].history).toEqual([])
+})
+
+test('stopStream removes the stream and error response marks stream error', () => {
+  let s = startStream(initialState, 's1', '/sovd/v1/components/battery/data/nope', 1000)
+  s = reduce(s, { type: 'response', id: 's1', status: 404, body: { error: 'not found' } })
+  expect(s.streams[0].error).toBe('not found')
+  s = stopStream(s, 's1')
+  expect(s.streams).toHaveLength(0)
 })

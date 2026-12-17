@@ -9,6 +9,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/bcesur/diag/internal/auth"
 	simcar "github.com/bcesur/diag/internal/car"
 	"github.com/bcesur/diag/internal/protocol"
 	"github.com/bcesur/diag/internal/session"
@@ -239,4 +240,115 @@ func TestUnexpectedTypeIsBadMessage(t *testing.T) {
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	expectError(t, tech, protocol.ErrBadMessage)
 	expectEnded(t, car, protocol.ReasonTechnicianLeft)
+}
+
+func TestTechnicianWithoutJoinIsDisconnected(t *testing.T) {
+	cfg := session.DefaultConfig()
+	cfg.JoinTimeout = 50 * time.Millisecond
+	env := testenv.Start(t, cfg)
+	tech := env.DialTech(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, _, err := tech.Read(ctx); err == nil || ctx.Err() != nil {
+		t.Fatalf("read err = %v, want the service to close after JoinTimeout", err)
+	}
+}
+
+type slowVerifier struct{}
+
+func (slowVerifier) Verify(ctx context.Context, _ string) (auth.Technician, error) {
+	<-ctx.Done()
+	return auth.Technician{}, ctx.Err()
+}
+
+func TestSlowVerifyRespectsJoinTimeout(t *testing.T) {
+	cfg := session.DefaultConfig()
+	cfg.JoinTimeout = 50 * time.Millisecond
+	cfg.Verifier = slowVerifier{}
+	env := testenv.Start(t, cfg)
+	_, code := dialCar(t, env, vin)
+	expectError(t, join(t, env, "alice-token", code), protocol.ErrUnauthorized)
+}
+
+func TestSubscribeSampleUnsubscribeRoundTrip(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	car, tech, _ := startSession(t, env, vin, "alice-token")
+	const path = "/sovd/v1/components/battery/data/voltage"
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: path, IntervalMS: 1000})
+	if m := expect(t, car, protocol.TypeSubscribe); m.ID != "s1" || m.Path != path || m.IntervalMS != 1000 {
+		t.Fatalf("car got %+v", m)
+	}
+	testenv.Send(t, car, protocol.Message{Type: protocol.TypeSample, ID: "s1", TS: "2026-12-18T00:00:00Z", Body: json.RawMessage(`{"id":"voltage","value":12.4,"unit":"V"}`)})
+	if m := expect(t, tech, protocol.TypeSample); m.ID != "s1" || m.TS != "2026-12-18T00:00:00Z" {
+		t.Fatalf("tech got %+v", m)
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeUnsubscribe, ID: "s1"})
+	if m := expect(t, car, protocol.TypeUnsubscribe); m.ID != "s1" {
+		t.Fatalf("car got %+v, want unsubscribe s1", m)
+	}
+	env.WaitLog(t, `"msg":"stream_started"`)
+	env.WaitLog(t, `"msg":"stream_stopped"`)
+}
+
+func TestSubscribeRejectsDisallowedPathAndBadInterval(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	car, tech, _ := startSession(t, env, vin, "alice-token")
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: faultsPath, IntervalMS: 1000})
+	if m := expect(t, tech, protocol.TypeResponse); m.ID != "s1" || m.Status != 403 {
+		t.Fatalf("got %+v, want s1 403", m)
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s2", Path: "/sovd/v1/components/battery/data/voltage", IntervalMS: 100})
+	if m := expect(t, tech, protocol.TypeResponse); m.ID != "s2" || m.Status != 400 {
+		t.Fatalf("got %+v, want s2 400", m)
+	}
+	testenv.ExpectSilence(t, car, 150*time.Millisecond)
+}
+
+func TestSubscribeCapsActiveStreamsAtFive(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	car, tech, _ := startSession(t, env, vin, "alice-token")
+	const path = "/sovd/v1/components/battery/data/voltage"
+	for i := 1; i <= 5; i++ {
+		id := "s" + string(rune('0'+i))
+		testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: id, Path: path})
+		if m := expect(t, car, protocol.TypeSubscribe); m.ID != id || m.IntervalMS != 1000 {
+			t.Fatalf("stream %d got %+v", i, m)
+		}
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s6", Path: path})
+	if m := expect(t, tech, protocol.TypeResponse); m.ID != "s6" || m.Status != 429 {
+		t.Fatalf("6th stream got %+v, want 429", m)
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeUnsubscribe, ID: "s1"})
+	expect(t, car, protocol.TypeUnsubscribe)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s6", Path: path})
+	if m := expect(t, car, protocol.TypeSubscribe); m.ID != "s6" {
+		t.Fatalf("after unsubscribe got %+v, want subscribe s6", m)
+	}
+}
+
+func TestSlowTechnicianDropsSamplesWithoutBlockingEnd(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	car, tech, _ := startSession(t, env, vin, "alice-token")
+	const path = "/sovd/v1/components/battery/data/voltage"
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: path, IntervalMS: 500})
+	expect(t, car, protocol.TypeSubscribe)
+	// Flood more samples than the bounded queue while tech does not read, then end.
+	for i := 0; i < 40; i++ {
+		testenv.Send(t, car, protocol.Message{Type: protocol.TypeSample, ID: "s1", TS: "2026-12-18T00:00:00Z", Body: json.RawMessage(`{"id":"voltage","value":12.4,"unit":"V"}`)})
+	}
+	testenv.Send(t, car, protocol.Message{Type: protocol.TypeEnd, Reason: protocol.ReasonNotParked})
+	// Drain any queued samples until ended arrives.
+	for {
+		m := testenv.Recv(t, tech)
+		if m.Type == protocol.TypeEnded {
+			if m.Reason != protocol.ReasonNotParked {
+				t.Fatalf("ended reason = %q, want not_parked", m.Reason)
+			}
+			return
+		}
+		if m.Type != protocol.TypeSample {
+			t.Fatalf("unexpected message %+v while draining", m)
+		}
+	}
 }

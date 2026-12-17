@@ -34,7 +34,14 @@ func DefaultConfig() Config {
 }
 
 // writeTimeout bounds every send, so a peer that stops reading can't hold a goroutine forever.
-const writeTimeout = 5 * time.Second
+const (
+	writeTimeout            = 5 * time.Second
+	minStreamIntervalMS     = 500
+	maxStreamIntervalMS     = 60000
+	defaultStreamIntervalMS = 1000
+	maxActiveStreams        = 5
+	sampleQueueSize         = 16
+)
 
 // Server links cars and technicians by one-time code.
 // shortcut: sessions held in memory, single instance; a shared store is needed to run more than one
@@ -52,12 +59,23 @@ type Server struct {
 
 // carConn is one car connection: waiting for a technician while expiry runs, then linked.
 type carConn struct {
-	vin      string
-	ws       *websocket.Conn
-	expiry   *time.Timer     // ends the connection with code_expired
-	tech     *websocket.Conn // the linked technician; nil while waiting, never changed once set
-	techName string
-	techSub  string
+	vin             string
+	ws              *websocket.Conn
+	expiry          *time.Timer     // ends the connection with code_expired
+	tech            *websocket.Conn // the linked technician; nil while waiting, never changed once set
+	techName        string
+	techSub         string
+	samples         chan protocol.Message
+	sampleStop      chan struct{}
+	stopSamplesOnce sync.Once
+}
+
+func (c *carConn) stopSamples() {
+	c.stopSamplesOnce.Do(func() {
+		if c.sampleStop != nil {
+			close(c.sampleStop)
+		}
+	})
 }
 
 func NewServer(cfg Config) *Server {
@@ -78,8 +96,8 @@ func (s *Server) CarHandler() http.Handler {
 }
 
 func (s *Server) serveCar(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
-		http.Error(w, "client certificate required", http.StatusUnauthorized)
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || r.TLS.PeerCertificates[0].Subject.CommonName == "" {
+		http.Error(w, "client certificate with a VIN required", http.StatusUnauthorized)
 		return
 	}
 	ws, err := websocket.Accept(w, r, nil)
@@ -139,8 +157,25 @@ func (s *Server) readCar(ctx context.Context, c *carConn) string {
 			return m.Reason
 		case tech != nil && (m.Type == protocol.TypeSnapshot || m.Type == protocol.TypeResponse):
 			send(tech, m)
+		case tech != nil && m.Type == protocol.TypeSample:
+			select {
+			case c.samples <- protocol.Message{Type: protocol.TypeSample, ID: m.ID, TS: m.TS, Body: m.Body}:
+			default: // slow technician drops stale samples so control frames never stall
+			}
 		default: // a waiting car may send only end; bad JSON has no type
 			return protocol.ReasonCarDisconnected
+		}
+	}
+}
+
+// writeSamples drains c.samples to c.tech until the session ends.
+func (s *Server) writeSamples(c *carConn) {
+	for {
+		select {
+		case <-c.sampleStop:
+			return
+		case m := <-c.samples:
+			send(c.tech, m)
 		}
 	}
 }
@@ -152,6 +187,7 @@ func (s *Server) endTech(c *carConn, reason string) {
 	if c.tech == nil {
 		return
 	}
+	c.stopSamples()
 	s.log.Info("session_ended", "vin", c.vin, "technician", c.techName, "sub", c.techSub, "reason", reason)
 	go end(c.tech, reason)
 }
@@ -171,11 +207,12 @@ func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
 
 	jctx, cancel := context.WithTimeout(ctx, s.cfg.JoinTimeout)
 	m, err := readMsg(jctx, ws)
-	cancel()
 	if err != nil {
+		cancel()
 		return // no join in time, or the technician left
 	}
-	c, tech, fail := s.link(ctx, ws, m)
+	c, tech, fail := s.link(jctx, ws, m)
+	cancel()
 	name := tech.Name
 	if fail != "" {
 		s.log.Info("join_failed", "technician", name, "sub", tech.Subject, "error", fail)
@@ -183,6 +220,7 @@ func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// joined goes out before snapshot_request, so the snapshot can't overtake it.
+	defer c.stopSamples()
 	send(c.ws, protocol.Message{Type: protocol.TypeStarted, Technician: name})
 	send(ws, protocol.Message{Type: protocol.TypeJoined, VIN: c.vin, Technician: name})
 	send(c.ws, protocol.Message{Type: protocol.TypeSnapshotRequest})
@@ -220,30 +258,63 @@ func (s *Server) link(ctx context.Context, ws *websocket.Conn, m protocol.Messag
 	c := s.cars[vin] // a valid code always belongs to s.cars[vin], which is waiting
 	c.expiry.Stop()
 	c.tech, c.techName, c.techSub = ws, tech.Name, tech.Subject
+	c.samples = make(chan protocol.Message, sampleQueueSize)
+	c.sampleStop = make(chan struct{})
+	go s.writeSamples(c)
 	s.log.Info("session_started", "vin", vin, "technician", tech.Name, "sub", tech.Subject) // under mu, so it precedes session_ended
 	return c, tech, ""
 }
 
-// relay forwards the technician's allowed requests to c until the technician leaves or
-// sends something other than a request.
+// relay forwards the technician's allowed requests and stream subscriptions to c
+// until the technician leaves or sends an unexpected message type.
 func (s *Server) relay(ctx context.Context, ws *websocket.Conn, c *carConn, tech auth.Technician) {
 	// shortcut: no WebSocket ping, so a silently dropped mobile connection is noticed only by TCP keepalive (minutes); add a ping loop before running over real networks
+	subs := map[string]string{}
 	for {
 		m, err := readMsg(ctx, ws)
 		if err != nil {
 			return
 		}
-		if m.Type != protocol.TypeRequest {
+		switch m.Type {
+		case protocol.TypeRequest:
+			if !Allowed(m.Method, m.Path) {
+				s.log.Info("relay_denied", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "method", m.Method, "path", m.Path)
+				send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusForbidden, Body: json.RawMessage(`{"error":"not allowed"}`)})
+				continue
+			}
+			s.log.Info("relay", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "method", m.Method, "path", m.Path)
+			send(c.ws, protocol.Message{Type: protocol.TypeRequest, ID: m.ID, Method: m.Method, Path: m.Path})
+		case protocol.TypeSubscribe:
+			if !AllowedDataItem(m.Path) {
+				s.log.Info("stream_denied", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "path", m.Path)
+				send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusForbidden, Body: json.RawMessage(`{"error":"not allowed"}`)})
+				continue
+			}
+			interval := m.IntervalMS
+			if interval == 0 {
+				interval = defaultStreamIntervalMS
+			}
+			if m.ID == "" || subs[m.ID] != "" || interval < minStreamIntervalMS || interval > maxStreamIntervalMS {
+				send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusBadRequest, Body: json.RawMessage(`{"error":"invalid subscribe"}`)})
+				continue
+			}
+			if len(subs) >= maxActiveStreams {
+				send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusTooManyRequests, Body: json.RawMessage(`{"error":"too many streams"}`)})
+				continue
+			}
+			subs[m.ID] = m.Path
+			s.log.Info("stream_started", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "id", m.ID, "path", m.Path, "interval_ms", interval)
+			send(c.ws, protocol.Message{Type: protocol.TypeSubscribe, ID: m.ID, Path: m.Path, IntervalMS: interval})
+		case protocol.TypeUnsubscribe:
+			if path, ok := subs[m.ID]; ok {
+				delete(subs, m.ID)
+				s.log.Info("stream_stopped", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "id", m.ID, "path", path)
+				send(c.ws, protocol.Message{Type: protocol.TypeUnsubscribe, ID: m.ID})
+			}
+		default:
 			send(ws, protocol.Message{Type: protocol.TypeError, Error: protocol.ErrBadMessage})
 			return
 		}
-		if !Allowed(m.Method, m.Path) {
-			s.log.Info("relay_denied", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "method", m.Method, "path", m.Path)
-			send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusForbidden, Body: json.RawMessage(`{"error":"not allowed"}`)})
-			continue
-		}
-		s.log.Info("relay", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "method", m.Method, "path", m.Path)
-		send(c.ws, protocol.Message{Type: protocol.TypeRequest, ID: m.ID, Method: m.Method, Path: m.Path})
 	}
 }
 

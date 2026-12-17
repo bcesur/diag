@@ -23,3 +23,21 @@ func TestAllowed(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedDataItem(t *testing.T) {
+	ok := []string{"/sovd/v1/components/battery/data/voltage", "/sovd/v1/components/engine/data/cylinder_1_misfire_count"}
+	bad := []string{
+		"/sovd/v1/components", "/sovd/v1/components/engine/faults", "/sovd/v1/components/battery/data",
+		"/sovd/v1/components/battery/data/voltage/extra", "/sovd/v1/components/battery/data/../faults",
+	}
+	for _, p := range ok {
+		if !AllowedDataItem(p) {
+			t.Errorf("AllowedDataItem(%q) = false, want true", p)
+		}
+	}
+	for _, p := range bad {
+		if AllowedDataItem(p) {
+			t.Errorf("AllowedDataItem(%q) = true, want false", p)
+		}
+	}
+}

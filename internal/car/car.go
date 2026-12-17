@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -20,6 +21,12 @@ var (
 )
 
 const MinBatteryVolts = 12.0
+
+// endTimeout bounds telling the service that the owner ended the session; writeTimeout bounds normal replies.
+const (
+	endTimeout   = 2 * time.Second
+	writeTimeout = 5 * time.Second
+)
 
 type Car struct {
 	VIN          string
@@ -93,6 +100,15 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 	}()
 
 	handler := NewSOVDHandler(c.Fixture)
+	streams := map[string]context.CancelFunc{}
+	stopAll := func() {
+		for id, scancel := range streams {
+			scancel()
+			delete(streams, id)
+		}
+	}
+	defer stopAll()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -102,11 +118,14 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 			if a == ActionLeavePark {
 				reason = protocol.ReasonNotParked
 			}
-			if err := wsjson.Write(ctx, ws, protocol.Message{Type: protocol.TypeEnd, Reason: reason}); err != nil {
-				return "", err
+			stopAll()
+			screen.ShowEnded(reason) // the owner's action ends the session even if the service can't be told
+			wctx, wcancel := context.WithTimeout(ctx, endTimeout)
+			err := wsjson.Write(wctx, ws, protocol.Message{Type: protocol.TypeEnd, Reason: reason})
+			wcancel()
+			if err == nil {
+				ws.Close(websocket.StatusNormalClosure, "")
 			}
-			ws.Close(websocket.StatusNormalClosure, "")
-			screen.ShowEnded(reason)
 			return reason, nil
 		case r := <-msgs:
 			if r.err != nil {
@@ -123,14 +142,84 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 			case protocol.TypeRequest:
 				resp := Serve(handler, m)
 				out = &resp
+			case protocol.TypeSubscribe:
+				item, ok := findDataItem(c.Fixture, m.Path)
+				if !ok {
+					out = &protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusNotFound, Body: json.RawMessage(`{"error":"not found"}`)}
+					break
+				}
+				if prev, exists := streams[m.ID]; exists {
+					prev()
+				}
+				interval := time.Duration(m.IntervalMS) * time.Millisecond
+				if interval <= 0 {
+					interval = time.Second
+				}
+				sctx, scancel := context.WithCancel(ctx)
+				streams[m.ID] = scancel
+				go streamItem(sctx, ws, m.ID, item, interval)
+			case protocol.TypeUnsubscribe:
+				if scancel, exists := streams[m.ID]; exists {
+					scancel()
+					delete(streams, m.ID)
+				}
 			case protocol.TypeEnded:
+				stopAll()
 				screen.ShowEnded(m.Reason)
 				return m.Reason, nil
 			}
 			if out != nil {
-				if err := wsjson.Write(ctx, ws, *out); err != nil {
+				wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
+				err := wsjson.Write(wctx, ws, *out)
+				wcancel()
+				if err != nil {
 					return "", err
 				}
+			}
+		}
+	}
+}
+
+func findDataItem(f []FixtureComponent, path string) (DataItem, bool) {
+	parts := strings.Split(strings.TrimPrefix(path, "/sovd/v1/components/"), "/")
+	if len(parts) != 3 || parts[1] != "data" {
+		return DataItem{}, false
+	}
+	for _, c := range f {
+		if c.ID != parts[0] {
+			continue
+		}
+		for _, d := range c.Data {
+			if d.ID == parts[2] {
+				return d, true
+			}
+		}
+	}
+	return DataItem{}, false
+}
+
+func streamItem(ctx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration) {
+	emit := func(tick int) bool {
+		body, _ := json.Marshal(map[string]any{"id": item.ID, "value": LiveValue(item, tick), "unit": item.Unit})
+		wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
+		err := wsjson.Write(wctx, ws, protocol.Message{
+			Type: protocol.TypeSample, ID: id, TS: time.Now().UTC().Format(time.RFC3339), Body: body,
+		})
+		wcancel()
+		return err == nil
+	}
+	if !emit(0) {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for tick := 1; ; tick++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !emit(tick) {
+				return
 			}
 		}
 	}

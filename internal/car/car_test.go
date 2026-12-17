@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"github.com/bcesur/diag/internal/car"
 	"github.com/bcesur/diag/internal/protocol"
@@ -116,5 +121,142 @@ func TestCanStartRejectsNaNBattery(t *testing.T) {
 	c := car.Car{Gear: "P", BatteryVolts: math.NaN()}
 	if err := c.CanStart(); !errors.Is(err, car.ErrLowBattery) {
 		t.Fatalf("err = %v, want ErrLowBattery", err)
+	}
+}
+
+// A service that stops reading, as behind a dropped mobile link, must not delay the owner's screen.
+func TestOwnerActionShowsEndedWhenServiceStopsReading(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		wsjson.Write(r.Context(), ws, protocol.Message{Type: protocol.TypeCode, Code: "123456", ExpiresAt: time.Now()})
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), "wss"+strings.TrimPrefix(srv.URL, "https"),
+			srv.Client().Transport.(*http.Transport).TLSClientConfig,
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}, owner, screen)
+		done <- result{r, err}
+	}()
+	<-screen.codes
+	owner <- car.ActionLeavePark
+	select {
+	case got := <-screen.ended:
+		if got != protocol.ReasonNotParked {
+			t.Fatalf("screen ended = %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("screen not updated within 1s")
+	}
+	release <- struct{}{}
+	if r := <-done; r.err != nil || r.reason != protocol.ReasonNotParked {
+		t.Fatalf("RunSession = %q, %v", r.reason, r.err)
+	}
+}
+
+func TestCarStreamsSamplesAndStopsOnUnsubscribe(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), env.CarURL, env.CarTLS(vin),
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}, owner, screen)
+		done <- result{r, err}
+	}()
+	code := <-screen.codes
+	tech := env.DialTech(t)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
+	testenv.Recv(t, tech) // joined
+	testenv.Recv(t, tech) // snapshot
+
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: "/sovd/v1/components/battery/data/voltage", IntervalMS: 500})
+	s1 := testenv.Recv(t, tech)
+	if s1.Type != protocol.TypeSample || s1.ID != "s1" || s1.TS == "" || !strings.Contains(string(s1.Body), `"id":"voltage"`) {
+		t.Fatalf("first sample = %+v body %s", s1, s1.Body)
+	}
+	s2 := testenv.Recv(t, tech)
+	if s2.Type != protocol.TypeSample || s2.ID != "s1" {
+		t.Fatalf("second sample = %+v", s2)
+	}
+
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeUnsubscribe, ID: "s1"})
+	// Drain at most one in-flight sample, then verify silence for > interval.
+	time.Sleep(100 * time.Millisecond)
+	owner <- car.ActionEnd
+	for {
+		m := testenv.Recv(t, tech)
+		if m.Type == protocol.TypeEnded {
+			break
+		}
+	}
+	if r := <-done; r.err != nil || r.reason != protocol.ReasonOwnerEnded {
+		t.Fatalf("RunSession = %q, %v", r.reason, r.err)
+	}
+}
+
+func TestCarStreamUnknownItemReturns404(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), env.CarURL, env.CarTLS(vin),
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}, owner, screen)
+		done <- result{r, err}
+	}()
+	code := <-screen.codes
+	tech := env.DialTech(t)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
+	testenv.Recv(t, tech) // joined
+	testenv.Recv(t, tech) // snapshot
+
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: "/sovd/v1/components/battery/data/nope", IntervalMS: 500})
+	resp := testenv.Recv(t, tech)
+	if resp.Type != protocol.TypeResponse || resp.ID != "s1" || resp.Status != 404 {
+		t.Fatalf("got %+v, want 404 response for s1", resp)
+	}
+	owner <- car.ActionEnd
+	<-done
+}
+
+func TestCarLeaveParkStopsActiveStreams(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), env.CarURL, env.CarTLS(vin),
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}, owner, screen)
+		done <- result{r, err}
+	}()
+	code := <-screen.codes
+	tech := env.DialTech(t)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
+	testenv.Recv(t, tech) // joined
+	testenv.Recv(t, tech) // snapshot
+
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: "/sovd/v1/components/engine/data/o2_voltage", IntervalMS: 500})
+	if m := testenv.Recv(t, tech); m.Type != protocol.TypeSample {
+		t.Fatalf("got %+v, want sample", m)
+	}
+	owner <- car.ActionLeavePark
+	for {
+		m := testenv.Recv(t, tech)
+		if m.Type == protocol.TypeEnded {
+			if m.Reason != protocol.ReasonNotParked {
+				t.Fatalf("ended = %q, want not_parked", m.Reason)
+			}
+			break
+		}
+	}
+	if r := <-done; r.err != nil || r.reason != protocol.ReasonNotParked {
+		t.Fatalf("RunSession = %q, %v", r.reason, r.err)
 	}
 }

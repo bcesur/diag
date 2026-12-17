@@ -68,10 +68,10 @@ strong{font-weight:700}
 <section class="band" id="overview">
 <div class="w">
 <h1>Remote diagnosis architecture</h1>
-<p class="lead">A proof of concept for live remote diagnosis: the owner starts a session in the parked car, the technician joins with a one-time code, and a session service relays SOVD requests between the technician's browser and the car. Every session opens with a fault snapshot.</p>
+<p class="lead">A proof of concept for live remote diagnosis: the owner starts a session in the parked car, the technician joins with a one-time code, and a session service relays read-only SOVD requests and live telemetry streams between the technician's browser and the car. Every session opens with a fault snapshot.</p>
 <p class="note">Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core.</p>
 <nav class="scroll" aria-label="Sections">
-<a href="#overview">Overview</a><a href="#decisions">Decisions</a><a href="#flow">Session flow</a><a href="#security">Security</a><a href="#production">Path to production</a><a href="#questions">Open questions</a><a href="#prototype">Prototype</a>
+<a href="#overview">Overview</a><a href="#decisions">Decisions</a><a href="#flow">Session flow</a><a href="#security">Security</a><a href="#production">Path to production</a><a href="#prototype">Prototype</a>
 </nav>
 
 <figure class="ov">
@@ -182,15 +182,15 @@ strong{font-weight:700}
 <path class="l" d="M540 598H290" marker-end="url(#m2)"/><text class="c h" x="415" y="591">snapshot: read all faults</text>
 <path class="l" d="M290 636H540" marker-end="url(#m2)"/><text class="c h" x="415" y="629">faults, versions</text>
 <path class="l" d="M540 674H1000" marker-end="url(#m2)"/><text class="c h" x="770" y="667">snapshot</text>
-<path class="l" d="M1000 712H540" marker-end="url(#m2)"/><text class="c h" x="770" y="705">SOVD request, e.g. read a value</text>
+<path class="l" d="M1000 712H540" marker-end="url(#m2)"/><text class="c h" x="770" y="705">SOVD request or subscribe</text>
 <path class="l" d="M540 750H290" marker-end="url(#m2)"/><text class="c h" x="415" y="743">relay</text>
-<path class="l" d="M290 788H540" marker-end="url(#m2)"/><text class="c h" x="415" y="781">response</text>
+<path class="l" d="M290 788H540" marker-end="url(#m2)"/><text class="c h" x="415" y="781">response or sample</text>
 <path class="l" d="M540 826H1000" marker-end="url(#m2)"/><text class="c h" x="770" y="819">relay</text>
 <path class="l" d="M290 864H540" marker-end="url(#m2)"/><text class="c h" x="415" y="857">End tapped or not parked: close</text>
 <path class="l" d="M540 902H1000" marker-end="url(#m2)"/><text class="c h" x="770" y="895">session ended</text>
 </svg>
 </div>
-<figcaption>The session service creates the code, which works once and expires after 10 minutes. The car checks that it's parked before connecting and closes the session itself if that changes. The snapshot arrives first; live requests follow only if the technician needs them.</figcaption>
+<figcaption>The session service creates the code, which works once and expires after 10 minutes. The car checks that it's parked before connecting and closes the session itself if that changes. The snapshot arrives first; on-demand requests and live telemetry streams follow only if the technician needs them.</figcaption>
 </figure>
 </div>
 </section>
@@ -228,7 +228,7 @@ strong{font-weight:700}
 </figure>
 <div class="cols">
 <div><h3>Workshop</h3><ul><li>Technicians sign in with the company account and MFA</li><li>A code only works for a signed-in technician</li><li>Read-only requests in the PoC</li></ul></div>
-<div><h3>Session service</h3><ul><li>Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)</li><li>Codes work once and expire after 10 minutes, and a few wrong tries lock out the technician</li><li>Relays only requests on a read-only list, and logs each one: who, which car, what and when</li></ul></div>
+<div><h3>Session service</h3><ul><li>Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)</li><li>Codes work once and expire after 10 minutes, and a few wrong tries lock out the technician</li><li>Relays only read-only requests and bounded data-item streams (&ge;500 ms interval, max 5 streams per session), logging each request and stream start/stop: who, which car, what and when</li></ul></div>
 <div><h3>Car</h3><ul><li>Connects only when parked with enough battery</li><li>Shows who is connected; the owner can end it at any time</li><li>Closes the session as soon as it leaves Park</li><li>Answers only a fixed list of read requests</li></ul></div>
 </div>
 </div>
@@ -266,20 +266,6 @@ strong{font-weight:700}
 </div>
 </section>
 
-<section class="band" id="questions">
-<div class="w">
-<h2>Open questions</h2>
-<ol class="qs">
-<li><strong>Does the real telematics unit allow a second, direct connection,</strong> or must session traffic go through the always-on channel?</li>
-<li><strong>Which writes, if any?</strong> Built-in self-tests that move nothing are the likeliest. Clearing faults and reprogramming stay out.</li>
-<li><strong>What delay per request is acceptable,</strong> and what does a real car on a mobile network actually give?</li>
-<li><strong>How long can a session run with the ignition on</strong> before it hits the battery limit?</li>
-<li><strong>What does the report say when a fault code points to several possible parts?</strong></li>
-<li><strong>How long should a code live,</strong> and how many wrong tries lock out a technician?</li>
-</ol>
-</div>
-</section>
-
 <section class="band" id="prototype">
 <div class="w">
 <h2>What the prototype needs</h2>
@@ -288,9 +274,9 @@ strong{font-weight:700}
 <tbody>
 <tr><td>Technician login</td><td>Cognito user pool with a test user, on Floci; company SSO isn't tested locally</td></tr>
 <tr><td>Session service</td><td>One service holding codes and sessions in memory, running as a single instance</td></tr>
-<tr><td>Car</td><td>A script acting as the internet-connected ECU: an SOVD-style API with test fault codes and values that connects out over WebSocket</td></tr>
+<tr><td>Car</td><td>A Go simulator acting as the internet-connected ECU: an SOVD-style API with parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket</td></tr>
 <tr><td>Car certificates</td><td>A test certificate authority you create, with one certificate per test car</td></tr>
-<tr><td>Web app</td><td>Sign-in, code entry, the snapshot view and a panel for live requests</td></tr>
+<tr><td>Web app</td><td>Sign-in, code entry, the fault snapshot view, on-demand requests, and live telemetry stream cards with sparklines</td></tr>
 </tbody>
 </table>
 <p class="note" style="margin-top:12px">Nothing else from AWS is needed for the PoC. What it can't show realistically: real carmaker certificates and mobile-network delays.</p>

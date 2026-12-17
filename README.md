@@ -1,6 +1,6 @@
 # Remote diagnosis architecture
 
-A proof of concept for live remote diagnosis: the owner starts a session in the parked car, the technician joins with a one-time code, and a session service relays SOVD requests between the technician's browser and the car. Every session opens with a fault snapshot.
+A proof of concept for live remote diagnosis: the owner starts a session in the parked car, the technician joins with a one-time code, and a session service relays read-only SOVD requests and live telemetry streams between the technician's browser and the car. Every session opens with a fault snapshot.
 
 > Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core. The architecture, with hand-drawn diagrams, is also in [remote-diagnosis-architecture.html](remote-diagnosis-architecture.html).
 
@@ -9,7 +9,6 @@ A proof of concept for live remote diagnosis: the owner starts a session in the 
 - [The code links one owner, one car and one technician](#the-code-links-one-owner-one-car-and-one-technician)
 - [Every hop has its own protection](#every-hop-has-its-own-protection)
 - [Production adds the always-on channel](#production-adds-the-always-on-channel)
-- [Open questions](#open-questions)
 - [What the prototype needs](#what-the-prototype-needs)
 - [Run the PoC](#run-the-poc)
 
@@ -76,16 +75,16 @@ sequenceDiagram
   E->>S: faults, versions
   S->>T: snapshot
   loop live, repeats
-    T->>S: SOVD request, e.g. read a value
+    T->>S: SOVD request or subscribe (data item, interval)
     S->>E: relay
-    E->>S: response
-    S->>T: relay
+    E->>S: response or periodic sample
+    S->>T: relay (drops stale samples if slow)
   end
   E->>S: End tapped or not parked: close
   S->>T: session ended
 ```
 
-The session service creates the code, which works once and expires after 10 minutes. The car checks that it's parked before connecting and closes the session itself if that changes. The snapshot arrives first; live requests follow only if the technician needs them.
+The session service creates the code, which works once and expires after 10 minutes. The car checks that it's parked before connecting and closes the session itself if that changes. The snapshot arrives first; on-demand requests and live telemetry streams follow only if the technician needs them.
 
 ## Every hop has its own protection
 
@@ -117,7 +116,7 @@ Each zone boundary is a trust boundary. The browser never talks to the car direc
 **Session service**
 - Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)
 - Codes work once and expire after 10 minutes, and a few wrong tries lock out the technician
-- Relays only requests on a read-only list, and logs each one: who, which car, what and when
+- Relays only read-only requests and bounded data-item streams (≥500 ms interval, max 5 streams per session), logging each request and stream start/stop: who, which car, what and when
 
 **Car**
 - Connects only when parked with enough battery
@@ -140,24 +139,15 @@ flowchart LR
 
 Production keeps the PoC's session connection and adds the always-on channel the car already has to the carmaker's backend. It carries status, the vehicle registry and certificates, and lets the backend tell a car to open a session when the owner isn't in it.
 
-## Open questions
-
-1. **Does the real telematics unit allow a second, direct connection,** or must session traffic go through the always-on channel?
-2. **Which writes, if any?** Built-in self-tests that move nothing are the likeliest. Clearing faults and reprogramming stay out.
-3. **What delay per request is acceptable,** and what does a real car on a mobile network actually give?
-4. **How long can a session run with the ignition on** before it hits the battery limit?
-5. **What does the report say when a fault code points to several possible parts?**
-6. **How long should a code live,** and how many wrong tries lock out a technician?
-
 ## What the prototype needs
 
 | Part | In the prototype |
 |---|---|
 | **Technician login** | Cognito user pool with a test user, on [Floci](https://github.com/floci-io/floci); company SSO isn't tested locally |
 | **Session service** | One service holding codes and sessions in memory, running as a single instance |
-| **Car** | A script acting as the internet-connected ECU: an SOVD-style API with test fault codes and values that connects out over WebSocket |
+| **Car** | A Go simulator acting as the internet-connected ECU: an SOVD-style API with parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket |
 | **Car certificates** | A test certificate authority you create, with one certificate per test car |
-| **Web app** | Sign-in, code entry, the snapshot view and a panel for live requests |
+| **Web app** | Sign-in, code entry, the fault snapshot view, on-demand requests, and live telemetry stream cards with sparklines |
 
 Nothing else from AWS is needed for the PoC. What it can't show realistically: real carmaker certificates and mobile-network delays.
 

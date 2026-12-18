@@ -33,6 +33,7 @@ type Car struct {
 	Gear         string
 	BatteryVolts float64
 	Fixture      []FixtureComponent
+	Engine       *EngineSim
 }
 
 // CanStart reports why the car may not open a remote session.
@@ -99,6 +100,10 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 		}
 	}()
 
+	engine := c.Engine
+	if engine == nil {
+		engine = NewEngineSim()
+	}
 	handler := NewSOVDHandler(c.Fixture)
 	streams := map[string]context.CancelFunc{}
 	stopAll := func() {
@@ -157,7 +162,7 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 				}
 				sctx, scancel := context.WithCancel(ctx)
 				streams[m.ID] = scancel
-				go streamItem(ctx, sctx, ws, m.ID, item, interval)
+				go streamItem(ctx, sctx, ws, m.ID, item, interval, engine)
 			case protocol.TypeUnsubscribe:
 				if scancel, exists := streams[m.ID]; exists {
 					scancel()
@@ -198,12 +203,27 @@ func findDataItem(f []FixtureComponent, path string) (DataItem, bool) {
 	return DataItem{}, false
 }
 
-func streamItem(sessionCtx, streamCtx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration) {
+func streamItem(sessionCtx, streamCtx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration, engine *EngineSim) {
 	emit := func(tick int) bool {
 		if streamCtx.Err() != nil {
 			return false
 		}
-		body, _ := json.Marshal(map[string]any{"id": item.ID, "value": LiveValue(item, tick), "unit": item.Unit})
+		var val any
+		switch item.ID {
+		case "live_engine":
+			val = engine.Step()
+		case "cylinder_1_misfire_count":
+			val = engine.Step().Cylinders[0].Misfires
+		case "cylinder_2_misfire_count":
+			val = engine.Step().Cylinders[1].Misfires
+		case "cylinder_3_misfire_count":
+			val = engine.Step().Cylinders[2].Misfires
+		case "cylinder_4_misfire_count":
+			val = engine.Step().Cylinders[3].Misfires
+		default:
+			val = LiveValue(item, tick)
+		}
+		body, _ := json.Marshal(map[string]any{"id": item.ID, "value": val, "unit": item.Unit})
 		// Derive write timeout from sessionCtx (not streamCtx): cancelling a write context
 		// in coder/websocket closes the underlying WebSocket connection.
 		wctx, wcancel := context.WithTimeout(sessionCtx, writeTimeout)

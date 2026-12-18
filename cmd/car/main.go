@@ -50,7 +50,7 @@ func main() {
 	}
 	tlsCfg := &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{cert}}
 
-	c := car.Car{VIN: *vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}
+	c := car.Car{VIN: *vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture(), Engine: car.NewEngineSim()}
 	// The console and the session goroutine share only running (under mu) and owner.
 	var mu sync.Mutex
 	running := false
@@ -119,12 +119,27 @@ func main() {
 					}
 				}
 			}
+		case "misfire":
+			if len(f) == 2 && f[1] == "clear" {
+				c.Engine.ClearMisfires()
+				fmt.Println("Misfires cleared (all cylinders healthy)")
+			} else if len(f) == 3 && (f[2] == "on" || f[2] == "off") {
+				cyl, err := strconv.Atoi(f[1])
+				if err != nil || c.Engine.SetMisfire(cyl, f[2] == "on") != nil {
+					fmt.Println("Usage: misfire <1-4> on|off | misfire clear")
+				} else {
+					fmt.Printf("Cylinder %d misfire %s (active: %v)\n", cyl, f[2], c.Engine.FaultyCylinders())
+				}
+			} else {
+				fmt.Println("Usage: misfire <1-4> on|off | misfire clear")
+			}
 		case "status":
-			fmt.Printf("Gear %s, battery %.1f V, session running: %t\n", c.Gear, c.BatteryVolts, isRunning())
+			faulty := c.Engine.FaultyCylinders()
+			fmt.Printf("Gear %s, battery %.1f V, session running: %t, misfire cylinders: %v\n", c.Gear, c.BatteryVolts, isRunning(), faulty)
 		case "quit":
 			return
 		default:
-			fmt.Println("Commands: start, end, drive, park, battery <volts>, status, quit")
+			fmt.Println("Commands: start, end, drive, park, battery <volts>, misfire <1-4> on|off, misfire clear, status, quit")
 		}
 	}
 }

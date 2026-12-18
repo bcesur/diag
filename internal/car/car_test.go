@@ -295,3 +295,46 @@ func TestRapidUnsubscribeKeepsSessionAlive(t *testing.T) {
 	owner <- car.ActionEnd
 	<-done
 }
+
+func TestCarLiveEngineStreamReflectsLiveMisfireToggle(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	engine := car.NewEngineSim()
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), env.CarURL, env.CarTLS(vin),
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture(), Engine: engine}, owner, screen)
+		done <- result{r, err}
+	}()
+	code := <-screen.codes
+	tech := env.DialTech(t)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
+	testenv.Recv(t, tech) // joined
+	testenv.Recv(t, tech) // snapshot
+
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "eng1", Path: "/sovd/v1/components/engine/data/live_engine", IntervalMS: 500})
+	first := testenv.Recv(t, tech)
+	if first.Type != protocol.TypeSample || !strings.Contains(string(first.Body), `"firing_order"`) {
+		t.Fatalf("first live_engine sample = %+v body %s", first, first.Body)
+	}
+	// Toggle misfire live mid-session: disable cyl 1, enable cyl 3.
+	if err := engine.SetMisfire(1, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.SetMisfire(3, true); err != nil {
+		t.Fatal(err)
+	}
+	var sawCyl3Misfire bool
+	for i := 0; i < 6; i++ {
+		m := testenv.Recv(t, tech)
+		if m.Type == protocol.TypeSample && strings.Contains(string(m.Body), `"id":3,"misfires":1`) {
+			sawCyl3Misfire = true
+			break
+		}
+	}
+	if !sawCyl3Misfire {
+		t.Fatal("never saw cylinder 3 misfire count increment after live SetMisfire(3, true)")
+	}
+	owner <- car.ActionEnd
+	<-done
+}

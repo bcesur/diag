@@ -2,6 +2,7 @@ package car_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -334,6 +335,69 @@ func TestCarLiveEngineStreamReflectsLiveMisfireToggle(t *testing.T) {
 	}
 	if !sawCyl3Misfire {
 		t.Fatal("never saw cylinder 3 misfire count increment after live SetMisfire(3, true)")
+	}
+	owner <- car.ActionEnd
+	<-done
+}
+
+func TestCarScalarEngineGetAndStreamUseEngineSim(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	engine := car.NewEngineSim()
+	engine.ClearMisfires()
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), env.CarURL, env.CarTLS(vin),
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture(), Engine: engine}, owner, screen)
+		done <- result{r, err}
+	}()
+	code := <-screen.codes
+	tech := env.DialTech(t)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
+	testenv.Recv(t, tech) // joined
+	testenv.Recv(t, tech) // snapshot
+
+	// Healthy engine: streamed short_term_fuel_trim must come from EngineSim (~0%), not fixture (+6.5%).
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "trim1", Path: "/sovd/v1/components/engine/data/short_term_fuel_trim", IntervalMS: 500})
+	sample := testenv.Recv(t, tech)
+	if sample.Type != protocol.TypeSample {
+		t.Fatalf("got %+v, want sample", sample)
+	}
+	var body struct {
+		Value float64 `json:"value"`
+	}
+	if err := json.Unmarshal(sample.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Value < -2.0 || body.Value > 2.0 {
+		t.Fatalf("healthy streamed short_term_fuel_trim = %v, want [-2, 2] from EngineSim", body.Value)
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeUnsubscribe, ID: "trim1"})
+
+	// Toggle cyl 2 misfire and advance EngineSim; one-off GET must return live count > 0, not frozen 0.
+	if err := engine.SetMisfire(2, true); err != nil {
+		t.Fatal(err)
+	}
+	for engine.Current().Cylinders[1].Misfires == 0 {
+		engine.Step()
+	}
+	wantCount := float64(engine.Current().Cylinders[1].Misfires)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "get-c2", Method: "GET", Path: "/sovd/v1/components/engine/data/cylinder_2_misfire_count"})
+	for {
+		m := testenv.Recv(t, tech)
+		if m.Type == protocol.TypeSample {
+			continue
+		}
+		if m.Type != protocol.TypeResponse || m.ID != "get-c2" || m.Status != 200 {
+			t.Fatalf("got %+v, want 200 response for get-c2", m)
+		}
+		if err := json.Unmarshal(m.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Value != wantCount {
+			t.Fatalf("GET cylinder_2_misfire_count = %v, want %v", body.Value, wantCount)
+		}
+		break
 	}
 	owner <- car.ActionEnd
 	<-done

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -104,8 +105,9 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 	if engine == nil {
 		engine = NewEngineSim()
 	}
-	handler := NewSOVDHandler(c.Fixture)
+	handler := NewSOVDHandlerWithEngine(c.Fixture, engine)
 	streams := map[string]context.CancelFunc{}
+	var liveEngineDrivers atomic.Int32
 	stopAll := func() {
 		for id, scancel := range streams {
 			scancel()
@@ -162,7 +164,15 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 				}
 				sctx, scancel := context.WithCancel(ctx)
 				streams[m.ID] = scancel
-				go streamItem(ctx, sctx, ws, m.ID, item, interval, engine)
+				if item.ID == "live_engine" {
+					liveEngineDrivers.Add(1)
+				}
+				go func(id string, it DataItem, d time.Duration) {
+					if it.ID == "live_engine" {
+						defer liveEngineDrivers.Add(-1)
+					}
+					streamItem(ctx, sctx, ws, id, it, d, engine, &liveEngineDrivers)
+				}(m.ID, item, interval)
 			case protocol.TypeUnsubscribe:
 				if scancel, exists := streams[m.ID]; exists {
 					scancel()
@@ -203,24 +213,24 @@ func findDataItem(f []FixtureComponent, path string) (DataItem, bool) {
 	return DataItem{}, false
 }
 
-func streamItem(sessionCtx, streamCtx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration, engine *EngineSim) {
+func streamItem(sessionCtx, streamCtx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration, engine *EngineSim, liveDrivers *atomic.Int32) {
 	emit := func(tick int) bool {
 		if streamCtx.Err() != nil {
 			return false
 		}
 		var val any
-		switch item.ID {
-		case "live_engine":
+		if item.ID == "live_engine" {
 			val = engine.Step()
-		case "cylinder_1_misfire_count":
-			val = engine.Step().Cylinders[0].Misfires
-		case "cylinder_2_misfire_count":
-			val = engine.Step().Cylinders[1].Misfires
-		case "cylinder_3_misfire_count":
-			val = engine.Step().Cylinders[2].Misfires
-		case "cylinder_4_misfire_count":
-			val = engine.Step().Cylinders[3].Misfires
-		default:
+		} else if _, isEngineItem := engineItemValue(EngineSnapshot{}, item.ID); isEngineItem {
+			// When live_engine is streaming, read its current snapshot to avoid multi-stepping EngineSim.
+			var snap EngineSnapshot
+			if liveDrivers.Load() > 0 {
+				snap = engine.Current()
+			} else {
+				snap = engine.Step()
+			}
+			val, _ = engineItemValue(snap, item.ID)
+		} else {
 			val = LiveValue(item, tick)
 		}
 		body, _ := json.Marshal(map[string]any{"id": item.ID, "value": val, "unit": item.Unit})

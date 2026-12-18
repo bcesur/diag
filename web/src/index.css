@@ -210,7 +210,7 @@ tbody tr:last-child td { padding-bottom: 0; border-bottom: 0; }
 .eng-rail-label { font: 600 9px var(--font-mono); fill: var(--color-muted-foreground); letter-spacing: 0.08em; }
 .eng-runner { stroke: var(--color-input-border); stroke-width: 2; }
 .eng-plug { stroke: var(--color-foreground); stroke-width: 2; }
-.eng-piston { fill: var(--color-muted); stroke: var(--color-input-border); stroke-width: 1.5; transition: y 0.2s ease; }
+.eng-piston { fill: var(--color-muted); stroke: var(--color-input-border); stroke-width: 1.5; }
 .eng-rod { stroke: var(--color-input-border); stroke-width: 2; }
 .cyl-box { fill: var(--color-card); stroke: var(--color-border); stroke-width: 1.5; transition: fill 0.15s, stroke 0.15s; }
 .cyl-spark { fill: var(--color-muted-foreground); }

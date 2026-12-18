@@ -108,8 +108,8 @@ export default function EngineView({
                 ? 'cyl-intermittent'
                 : 'cyl-ok'
             const badge = c.misfiring ? 'MISFIRE' : c.misfires > 0 ? 'INTERMITTENT' : snap ? 'OK' : 'IDLE'
-            // Piston stroke offset by firing phase (1&4 paired, 2&3 paired)
-            const pistonY = (idx === 0 || idx === 3) === (activeCyl === 1 || activeCyl === 4) ? 88 : 112
+            // Piston stroke offset by firing phase (1&4 paired, 2&3 paired), kept clear of the count label
+            const pistonY = (idx === 0 || idx === 3) === (activeCyl === 1 || activeCyl === 4) ? 88 : 104
 
             return (
               <g key={c.id} className={`cyl ${stateClass}${isFiring ? ' cyl-firing' : ''}`}>
@@ -125,8 +125,8 @@ export default function EngineView({
                 <circle cx={x + 56} cy="52" r="4" className="cyl-spark" />
 
                 {/* Piston */}
-                <rect x={x + 22} y={pistonY} width="68" height="18" rx="3" className="eng-piston" />
-                <line x1={x + 56} y1={pistonY + 18} x2={x + 56} y2="148" className="eng-rod" />
+                <rect x={x + 22} y={pistonY} width="68" height="14" rx="3" className="eng-piston" />
+                <line x1={x + 56} y1={pistonY + 14} x2={x + 56} y2="132" className="eng-rod" />
 
                 {/* Labels */}
                 <text x={x + 56} y="70" textAnchor="middle" className="cyl-title">CYL {c.id}</text>

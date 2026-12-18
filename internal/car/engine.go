@@ -122,3 +122,28 @@ func (e *EngineSim) compute(tick int, advance bool) EngineSnapshot {
 		Cylinders:         cyls,
 	}
 }
+
+func engineItemValue(snap EngineSnapshot, id string) (any, bool) {
+	switch id {
+	case "live_engine":
+		return snap, true
+	case "engine_speed":
+		return snap.RPM, true
+	case "coolant_temp":
+		return snap.CoolantTemp, true
+	case "short_term_fuel_trim":
+		return snap.ShortTermFuelTrim, true
+	case "o2_voltage":
+		return snap.O2Voltage, true
+	case "cylinder_1_misfire_count":
+		return snap.Cylinders[0].Misfires, true
+	case "cylinder_2_misfire_count":
+		return snap.Cylinders[1].Misfires, true
+	case "cylinder_3_misfire_count":
+		return snap.Cylinders[2].Misfires, true
+	case "cylinder_4_misfire_count":
+		return snap.Cylinders[3].Misfires, true
+	default:
+		return nil, false
+	}
+}

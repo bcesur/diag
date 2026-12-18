@@ -10,10 +10,20 @@ import {
   type Phase,
   type SessionState,
 } from './session'
+import EngineView, { LIVE_ENGINE_PATH } from './EngineView'
 import Sparkline from './Sparkline'
 
 const KNOWN_ITEMS: Record<string, string[]> = {
-  engine: ['coolant_temp', 'engine_speed', 'short_term_fuel_trim', 'o2_voltage', 'cylinder_1_misfire_count'],
+  engine: [
+    'coolant_temp',
+    'engine_speed',
+    'short_term_fuel_trim',
+    'o2_voltage',
+    'cylinder_1_misfire_count',
+    'cylinder_2_misfire_count',
+    'cylinder_3_misfire_count',
+    'cylinder_4_misfire_count',
+  ],
   brakes: ['brake_fluid_level', 'brake_line_pressure', 'lf_wheel_sensor_status'],
   battery: ['voltage', 'state_of_charge', 'current_draw'],
 }
@@ -102,10 +112,20 @@ export default function SessionView({
     if (!hasError) conn.current?.send({ type: 'unsubscribe', id: sid })
   }
 
+  function watchEngine() {
+    if (activeStreamCount(state) >= MAX_STREAMS) return
+    if (state.streams.some((st) => !st.error && st.path === LIVE_ENGINE_PATH)) return
+    const sid = `s${++seq.current}`
+    setState((s) => startStream(s, sid, LIVE_ENGINE_PATH, 500))
+    conn.current?.send({ type: 'subscribe', id: sid, path: LIVE_ENGINE_PATH, interval_ms: 500 })
+  }
+
   const activeComp = component || state.snapshot?.[0]?.id || ''
   const trimmedItem = item.trim()
   const watchPath = activeComp && trimmedItem ? `/sovd/v1/components/${activeComp}/data/${trimmedItem}` : ''
   const activeCount = activeStreamCount(state)
+  const engineStream = state.streams.find((st) => st.path === LIVE_ENGINE_PATH)
+  const genericStreams = state.streams.filter((st) => st.path !== LIVE_ENGINE_PATH)
   const canWatch =
     resource === 'item' &&
     trimmedItem !== '' &&
@@ -168,6 +188,15 @@ export default function SessionView({
           </table>
         </section>
       )}
+      {state.snapshot && (
+        <EngineView
+          stream={engineStream}
+          isLive={state.phase === 'live'}
+          canWatch={activeCount < MAX_STREAMS && !engineStream}
+          onWatch={watchEngine}
+          onStop={unwatch}
+        />
+      )}
       {state.phase === 'live' && state.snapshot && (
         <form className="card request" onSubmit={(e) => { e.preventDefault(); send() }}>
           <h2>Live request</h2>
@@ -222,14 +251,14 @@ export default function SessionView({
           </div>
         </form>
       )}
-      {state.streams.length > 0 && (
+      {genericStreams.length > 0 && (
         <section className="card" aria-live="polite">
           <div className="streams-head">
             <h2>Live streams</h2>
             <span className="stream-meta">{activeCount} / {MAX_STREAMS} active</span>
           </div>
           <ul className="streams">
-            {state.streams.map((st) => (
+            {genericStreams.map((st) => (
               <li key={st.id} className="stream-row">
                 <div>
                   <div className="stream-name mono">{streamLabel(st.path)}</div>

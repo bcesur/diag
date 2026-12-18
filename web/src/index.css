@@ -200,6 +200,42 @@ tbody tr:last-child td { padding-bottom: 0; border-bottom: 0; }
 @media (max-width: 40rem) {
   .stream-row { grid-template-columns: 1fr auto; }
 }
+
+/* Engine cutaway */
+.engine-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem; margin-bottom: 1rem; }
+.engine-head h2 { margin: 0; }
+.engine-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(12rem, 1fr); gap: 1.25rem; align-items: center; }
+.engine-svg { width: 100%; height: auto; display: block; }
+.eng-manifold { fill: var(--color-muted); stroke: var(--color-border); stroke-width: 1; }
+.eng-rail-label { font: 600 9px var(--font-mono); fill: var(--color-muted-foreground); letter-spacing: 0.08em; }
+.eng-runner { stroke: var(--color-input-border); stroke-width: 2; }
+.eng-plug { stroke: var(--color-foreground); stroke-width: 2; }
+.eng-piston { fill: var(--color-muted); stroke: var(--color-input-border); stroke-width: 1.5; transition: y 0.2s ease; }
+.eng-rod { stroke: var(--color-input-border); stroke-width: 2; }
+.cyl-box { fill: var(--color-card); stroke: var(--color-border); stroke-width: 1.5; transition: fill 0.15s, stroke 0.15s; }
+.cyl-spark { fill: var(--color-muted-foreground); }
+.cyl-title { font: 600 12px var(--font-mono); fill: var(--color-foreground); }
+.cyl-badge { font: 700 10px var(--font-body); fill: var(--color-muted-foreground); letter-spacing: 0.04em; }
+.cyl-count { font: 500 10px var(--font-mono); fill: var(--color-muted-foreground); }
+.cyl-ok .cyl-badge { fill: var(--color-success); }
+.cyl-intermittent .cyl-box { stroke: var(--color-warning); background: var(--color-warning-bg); fill: var(--color-warning-bg); }
+.cyl-intermittent .cyl-badge { fill: var(--color-warning); }
+.cyl-misfire .cyl-box { fill: var(--color-danger-bg); stroke: var(--color-danger-border); stroke-width: 2; }
+.cyl-misfire .cyl-spark { fill: var(--color-danger-border); }
+.cyl-misfire .cyl-badge, .cyl-misfire .cyl-count { fill: var(--color-danger); }
+.cyl-firing.cyl-ok .cyl-box { stroke: var(--color-ring); }
+.cyl-firing.cyl-ok .cyl-spark { fill: var(--color-ring); }
+.engine-metrics { display: grid; gap: 0.625rem; margin: 0; }
+.engine-metrics > div {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem;
+  padding-bottom: 0.5rem; border-bottom: 1px solid var(--color-border);
+}
+.engine-metrics > div:last-child { padding-bottom: 0; border-bottom: 0; }
+.engine-metrics dt { font-size: 0.875rem; color: var(--color-muted-foreground); }
+.engine-metrics dd { margin: 0; display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 48rem) {
+  .engine-grid { grid-template-columns: 1fr; }
+}
 .exchanges { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin: 0; padding: 0; list-style: none; }
 .exchange-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .exchange-line code { overflow-wrap: anywhere; }

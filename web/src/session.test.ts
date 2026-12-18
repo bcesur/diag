@@ -143,3 +143,30 @@ test('stopStream removes the stream and error response excludes stream from acti
   s = stopStream(s, 's1')
   expect(s.streams).toHaveLength(0)
 })
+
+test('live_engine sample stores structured engine snapshot without adding to numeric history', () => {
+  let s = startStream(initialState, 'e1', '/sovd/v1/components/engine/data/live_engine', 500)
+  const snap = {
+    firing_order: [1, 3, 4, 2],
+    active_cylinder: 1,
+    rpm: 725,
+    coolant_temp: 88.2,
+    short_term_fuel_trim: 6.3,
+    o2_voltage: 0.19,
+    cylinders: [
+      { id: 1, misfires: 3, misfiring: true },
+      { id: 2, misfires: 0, misfiring: false },
+      { id: 3, misfires: 0, misfiring: false },
+      { id: 4, misfires: 0, misfiring: false },
+    ],
+  }
+  s = reduce(s, {
+    type: 'sample',
+    id: 'e1',
+    ts: '2026-12-18T01:30:00Z',
+    body: { id: 'live_engine', value: snap, unit: '' },
+  })
+  expect(s.streams[0].value).toEqual(snap)
+  expect(s.streams[0].history).toEqual([])
+  expect(activeStreamCount(s)).toBe(1)
+})

@@ -32,6 +32,10 @@ func DefaultFixture() []FixtureComponent {
 				{ID: "short_term_fuel_trim", Name: "Short-term fuel trim", Value: 6.5, Unit: "%"},
 				{ID: "o2_voltage", Name: "O2 sensor voltage", Value: 0.45, Unit: "V"},
 				{ID: "cylinder_1_misfire_count", Name: "Cylinder 1 misfire count", Value: 0, Unit: "count"},
+				{ID: "cylinder_2_misfire_count", Name: "Cylinder 2 misfire count", Value: 0, Unit: "count"},
+				{ID: "cylinder_3_misfire_count", Name: "Cylinder 3 misfire count", Value: 0, Unit: "count"},
+				{ID: "cylinder_4_misfire_count", Name: "Cylinder 4 misfire count", Value: 0, Unit: "count"},
+				{ID: "live_engine", Name: "Live inline-4 engine state", Value: NewEngineSim().Current(), Unit: ""},
 			},
 		},
 		{

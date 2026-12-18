@@ -11,7 +11,8 @@ docker rm -f floci >/dev/null 2>&1 || true
 docker run -d --name floci -p 4566:4566 \
   -e EXTRA_CORS_ALLOWED_ORIGINS=http://localhost:5173 floci/floci:2.6.0 >/dev/null
 
-until curl -sf "$AWS_ENDPOINT_URL/_localstack/health" >/dev/null; do sleep 1; done
+for _ in $(seq 60); do curl -sf "$AWS_ENDPOINT_URL/_localstack/health" >/dev/null && break; sleep 1; done
+curl -sf "$AWS_ENDPOINT_URL/_localstack/health" >/dev/null || { docker logs floci; echo "Floci did not start" >&2; exit 1; }
 
 POOL=$(aws cognito-idp create-user-pool --pool-name diag-technicians --query UserPool.Id --output text)
 CLIENT=$(aws cognito-idp create-user-pool-client --user-pool-id "$POOL" --client-name diag-web \

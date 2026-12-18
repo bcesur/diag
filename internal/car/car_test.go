@@ -260,3 +260,38 @@ func TestCarLeaveParkStopsActiveStreams(t *testing.T) {
 		t.Fatalf("RunSession = %q, %v", r.reason, r.err)
 	}
 }
+
+func TestRapidUnsubscribeKeepsSessionAlive(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), env.CarURL, env.CarTLS(vin),
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}, owner, screen)
+		done <- result{r, err}
+	}()
+	code := <-screen.codes
+	tech := env.DialTech(t)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
+	testenv.Recv(t, tech) // joined
+	testenv.Recv(t, tech) // snapshot
+
+	for i := 0; i < 10; i++ {
+		id := "s" + string(rune('a'+i))
+		testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: id, Path: "/sovd/v1/components/battery/data/voltage", IntervalMS: 500})
+		testenv.Send(t, tech, protocol.Message{Type: protocol.TypeUnsubscribe, ID: id})
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "r-alive", Method: "GET", Path: "/sovd/v1/components/battery/data/voltage"})
+	for {
+		m := testenv.Recv(t, tech)
+		if m.Type == protocol.TypeSample {
+			continue
+		}
+		if m.Type != protocol.TypeResponse || m.ID != "r-alive" || m.Status != 200 {
+			t.Fatalf("got %+v, want 200 response for r-alive", m)
+		}
+		break
+	}
+	owner <- car.ActionEnd
+	<-done
+}

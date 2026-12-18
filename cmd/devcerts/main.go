@@ -13,6 +13,9 @@ import (
 func main() {
 	vin := flag.String("vin", "TSTCAR00000000001", "car VIN (certificate Common Name)")
 	flag.Parse()
+	if *vin == "" {
+		log.Fatal("-vin must not be empty") // before certs/ is overwritten
+	}
 
 	const dir = "certs"
 	if err := os.MkdirAll(dir, 0o755); err != nil {

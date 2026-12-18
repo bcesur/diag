@@ -1,5 +1,5 @@
 export default function Sparkline({ values, label }: { values: number[]; label: string }) {
-  if (values.length < 2) return null
+  if (values.length < 2) return <span className="sparkline" aria-hidden="true" />
   const w = 120
   const h = 28
   const pad = 3

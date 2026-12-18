@@ -157,7 +157,7 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 				}
 				sctx, scancel := context.WithCancel(ctx)
 				streams[m.ID] = scancel
-				go streamItem(sctx, ws, m.ID, item, interval)
+				go streamItem(ctx, sctx, ws, m.ID, item, interval)
 			case protocol.TypeUnsubscribe:
 				if scancel, exists := streams[m.ID]; exists {
 					scancel()
@@ -198,10 +198,15 @@ func findDataItem(f []FixtureComponent, path string) (DataItem, bool) {
 	return DataItem{}, false
 }
 
-func streamItem(ctx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration) {
+func streamItem(sessionCtx, streamCtx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration) {
 	emit := func(tick int) bool {
+		if streamCtx.Err() != nil {
+			return false
+		}
 		body, _ := json.Marshal(map[string]any{"id": item.ID, "value": LiveValue(item, tick), "unit": item.Unit})
-		wctx, wcancel := context.WithTimeout(ctx, writeTimeout)
+		// Derive write timeout from sessionCtx (not streamCtx): cancelling a write context
+		// in coder/websocket closes the underlying WebSocket connection.
+		wctx, wcancel := context.WithTimeout(sessionCtx, writeTimeout)
 		err := wsjson.Write(wctx, ws, protocol.Message{
 			Type: protocol.TypeSample, ID: id, TS: time.Now().UTC().Format(time.RFC3339), Body: body,
 		})
@@ -215,7 +220,7 @@ func streamItem(ctx context.Context, ws *websocket.Conn, id string, item DataIte
 	defer ticker.Stop()
 	for tick := 1; ; tick++ {
 		select {
-		case <-ctx.Done():
+		case <-streamCtx.Done():
 			return
 		case <-ticker.C:
 			if !emit(tick) {

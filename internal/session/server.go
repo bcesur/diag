@@ -68,6 +68,7 @@ type carConn struct {
 	samples         chan protocol.Message
 	sampleStop      chan struct{}
 	stopSamplesOnce sync.Once
+	subs            map[string]string // active stream id -> path, guarded by s.mu
 }
 
 func (c *carConn) stopSamples() {
@@ -156,6 +157,11 @@ func (s *Server) readCar(ctx context.Context, c *carConn) string {
 			}
 			return m.Reason
 		case tech != nil && (m.Type == protocol.TypeSnapshot || m.Type == protocol.TypeResponse):
+			if m.Type == protocol.TypeResponse && m.Status >= 400 && m.ID != "" {
+				s.mu.Lock()
+				delete(c.subs, m.ID)
+				s.mu.Unlock()
+			}
 			send(tech, m)
 		case tech != nil && m.Type == protocol.TypeSample:
 			select {
@@ -171,6 +177,11 @@ func (s *Server) readCar(ctx context.Context, c *carConn) string {
 // writeSamples drains c.samples to c.tech until the session ends.
 func (s *Server) writeSamples(c *carConn) {
 	for {
+		select {
+		case <-c.sampleStop:
+			return
+		default:
+		}
 		select {
 		case <-c.sampleStop:
 			return
@@ -260,6 +271,7 @@ func (s *Server) link(ctx context.Context, ws *websocket.Conn, m protocol.Messag
 	c.tech, c.techName, c.techSub = ws, tech.Name, tech.Subject
 	c.samples = make(chan protocol.Message, sampleQueueSize)
 	c.sampleStop = make(chan struct{})
+	c.subs = map[string]string{}
 	go s.writeSamples(c)
 	s.log.Info("session_started", "vin", vin, "technician", tech.Name, "sub", tech.Subject) // under mu, so it precedes session_ended
 	return c, tech, ""
@@ -269,7 +281,6 @@ func (s *Server) link(ctx context.Context, ws *websocket.Conn, m protocol.Messag
 // until the technician leaves or sends an unexpected message type.
 func (s *Server) relay(ctx context.Context, ws *websocket.Conn, c *carConn, tech auth.Technician) {
 	// shortcut: no WebSocket ping, so a silently dropped mobile connection is noticed only by TCP keepalive (minutes); add a ping loop before running over real networks
-	subs := map[string]string{}
 	for {
 		m, err := readMsg(ctx, ws)
 		if err != nil {
@@ -294,20 +305,31 @@ func (s *Server) relay(ctx context.Context, ws *websocket.Conn, c *carConn, tech
 			if interval == 0 {
 				interval = defaultStreamIntervalMS
 			}
-			if m.ID == "" || subs[m.ID] != "" || interval < minStreamIntervalMS || interval > maxStreamIntervalMS {
+			s.mu.Lock()
+			dup := c.subs[m.ID] != ""
+			full := len(c.subs) >= maxActiveStreams
+			if m.ID != "" && !dup && !full && interval >= minStreamIntervalMS && interval <= maxStreamIntervalMS {
+				c.subs[m.ID] = m.Path
+			}
+			s.mu.Unlock()
+			if m.ID == "" || dup || interval < minStreamIntervalMS || interval > maxStreamIntervalMS {
 				send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusBadRequest, Body: json.RawMessage(`{"error":"invalid subscribe"}`)})
 				continue
 			}
-			if len(subs) >= maxActiveStreams {
+			if full {
 				send(ws, protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusTooManyRequests, Body: json.RawMessage(`{"error":"too many streams"}`)})
 				continue
 			}
-			subs[m.ID] = m.Path
 			s.log.Info("stream_started", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "id", m.ID, "path", m.Path, "interval_ms", interval)
 			send(c.ws, protocol.Message{Type: protocol.TypeSubscribe, ID: m.ID, Path: m.Path, IntervalMS: interval})
 		case protocol.TypeUnsubscribe:
-			if path, ok := subs[m.ID]; ok {
-				delete(subs, m.ID)
+			s.mu.Lock()
+			path, ok := c.subs[m.ID]
+			if ok {
+				delete(c.subs, m.ID)
+			}
+			s.mu.Unlock()
+			if ok {
 				s.log.Info("stream_stopped", "technician", tech.Name, "sub", tech.Subject, "vin", c.vin, "id", m.ID, "path", path)
 				send(c.ws, protocol.Message{Type: protocol.TypeUnsubscribe, ID: m.ID})
 			}

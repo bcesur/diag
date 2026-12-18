@@ -352,3 +352,21 @@ func TestSlowTechnicianDropsSamplesWithoutBlockingEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestCar404SubscribeFreesStreamSlot(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	car, tech, _ := startSession(t, env, vin, "alice-token")
+	for i := 1; i <= 5; i++ {
+		id := "bad" + string(rune('0'+i))
+		testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: id, Path: "/sovd/v1/components/battery/data/nope", IntervalMS: 500})
+		expect(t, car, protocol.TypeSubscribe)
+		testenv.Send(t, car, protocol.Message{Type: protocol.TypeResponse, ID: id, Status: 404, Body: json.RawMessage(`{"error":"not found"}`)})
+		if m := expect(t, tech, protocol.TypeResponse); m.ID != id || m.Status != 404 {
+			t.Fatalf("got %+v, want 404 for %s", m, id)
+		}
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "ok1", Path: "/sovd/v1/components/battery/data/voltage", IntervalMS: 500})
+	if m := expect(t, car, protocol.TypeSubscribe); m.ID != "ok1" {
+		t.Fatalf("after 404s got %+v, want subscribe ok1", m)
+	}
+}

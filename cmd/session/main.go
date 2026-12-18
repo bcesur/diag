@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/bcesur/diag/internal/auth"
 	"github.com/bcesur/diag/internal/session"
@@ -73,7 +74,8 @@ func main() {
 
 	log.Info("listening", "car", carAddr, "tech", techAddr)
 	errs := make(chan error, 2)
-	go func() { errs <- http.Serve(carLn, carMux) }()
-	go func() { errs <- http.Serve(techLn, techMux) }()
+	// ReadHeaderTimeout also bounds the TLS handshake; no Read/WriteTimeout, so upgraded WebSockets stay open
+	go func() { errs <- (&http.Server{Handler: carMux, ReadHeaderTimeout: 10 * time.Second}).Serve(carLn) }()
+	go func() { errs <- (&http.Server{Handler: techMux, ReadHeaderTimeout: 10 * time.Second}).Serve(techLn) }()
 	fail("serve", "err", <-errs)
 }

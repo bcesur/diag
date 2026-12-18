@@ -44,6 +44,10 @@ export function stopStream(s: SessionState, id: string): SessionState {
   return { ...s, streams: s.streams.filter((st) => st.id !== id) }
 }
 
+export function activeStreamCount(s: SessionState): number {
+  return s.streams.filter((st) => !st.error).length
+}
+
 export function reduce(s: SessionState, m: Message): SessionState {
   switch (m.type) {
     case 'joined':

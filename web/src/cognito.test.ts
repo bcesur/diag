@@ -37,3 +37,28 @@ test('rejects with the Cognito message on 400', async () => {
   )
   await expect(signIn('http://cognito', 'c', 'alice', 'bad')).rejects.toThrow('Incorrect username or password.')
 })
+
+test('rejects with capitalized Message on 400', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ __type: 'UserNotFoundException', Message: 'User does not exist.' }), {
+        status: 400,
+      }),
+    ),
+  )
+  await expect(signIn('http://cognito', 'c', 'alice', 'bad')).rejects.toThrow('User does not exist.')
+})
+
+test('rejects with status fallback when error response is non-JSON', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>Bad Gateway</html>', { status: 502 })))
+  await expect(signIn('http://cognito', 'c', 'alice', 'bad')).rejects.toThrow('Sign-in failed (502)')
+})
+
+test('rejects without calling fetch when endpoint or clientId is missing', async () => {
+  const fetchMock = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(signIn('', 'c', 'alice', 'pw')).rejects.toThrow('scripts/dev-floci.sh')
+  await expect(signIn('http://cognito', '', 'alice', 'pw')).rejects.toThrow('scripts/dev-floci.sh')
+  expect(fetchMock).not.toHaveBeenCalled()
+})

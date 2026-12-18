@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Message } from './protocol'
 import {
+  activeStreamCount,
   initialState,
   MAX_STREAM_HISTORY,
   openSession,
@@ -133,10 +134,12 @@ test('non-numeric sample updates value and ts without growing numeric history', 
   expect(s.streams[0].history).toEqual([])
 })
 
-test('stopStream removes the stream and error response marks stream error', () => {
+test('stopStream removes the stream and error response excludes stream from active count', () => {
   let s = startStream(initialState, 's1', '/sovd/v1/components/battery/data/nope', 1000)
+  expect(activeStreamCount(s)).toBe(1)
   s = reduce(s, { type: 'response', id: 's1', status: 404, body: { error: 'not found' } })
   expect(s.streams[0].error).toBe('not found')
+  expect(activeStreamCount(s)).toBe(0)
   s = stopStream(s, 's1')
   expect(s.streams).toHaveLength(0)
 })

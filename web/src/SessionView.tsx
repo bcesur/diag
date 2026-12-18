@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  activeStreamCount,
   initialState,
   MAX_STREAMS,
   openSession,
@@ -88,27 +89,28 @@ export default function SessionView({
   function watch() {
     const id = component || state.snapshot?.[0]?.id
     const trimmed = item.trim()
-    if (!id || !trimmed || state.streams.length >= MAX_STREAMS) return
+    if (!id || !trimmed || activeStreamCount(state) >= MAX_STREAMS) return
     const path = `/sovd/v1/components/${id}/data/${trimmed}`
-    if (state.streams.some((st) => st.path === path)) return
+    if (state.streams.some((st) => !st.error && st.path === path)) return
     const sid = `s${++seq.current}`
     setState((s) => startStream(s, sid, path, intervalMs))
     conn.current?.send({ type: 'subscribe', id: sid, path, interval_ms: intervalMs })
   }
 
-  function unwatch(sid: string) {
+  function unwatch(sid: string, hasError: boolean) {
     setState((s) => stopStream(s, sid))
-    conn.current?.send({ type: 'unsubscribe', id: sid })
+    if (!hasError) conn.current?.send({ type: 'unsubscribe', id: sid })
   }
 
   const activeComp = component || state.snapshot?.[0]?.id || ''
   const trimmedItem = item.trim()
   const watchPath = activeComp && trimmedItem ? `/sovd/v1/components/${activeComp}/data/${trimmedItem}` : ''
+  const activeCount = activeStreamCount(state)
   const canWatch =
     resource === 'item' &&
     trimmedItem !== '' &&
-    state.streams.length < MAX_STREAMS &&
-    !state.streams.some((st) => st.path === watchPath)
+    activeCount < MAX_STREAMS &&
+    !state.streams.some((st) => !st.error && st.path === watchPath)
 
   const why = state.phase === 'ended' ? state.reason : state.phase === 'error' ? state.error : undefined
   const unauthorized = state.error === 'unauthorized'
@@ -224,7 +226,7 @@ export default function SessionView({
         <section className="card" aria-live="polite">
           <div className="streams-head">
             <h2>Live streams</h2>
-            <span className="stream-meta">{state.streams.length} / {MAX_STREAMS} active</span>
+            <span className="stream-meta">{activeCount} / {MAX_STREAMS} active</span>
           </div>
           <ul className="streams">
             {state.streams.map((st) => (
@@ -242,8 +244,8 @@ export default function SessionView({
                 </div>
                 <Sparkline values={st.history} label={`${streamLabel(st.path)} trend`} />
                 {state.phase === 'live' && (
-                  <button type="button" className="secondary" onClick={() => unwatch(st.id)}>
-                    Stop
+                  <button type="button" className="secondary" onClick={() => unwatch(st.id, Boolean(st.error))}>
+                    {st.error ? 'Dismiss' : 'Stop'}
                   </button>
                 )}
               </li>

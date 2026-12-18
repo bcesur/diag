@@ -24,8 +24,11 @@ export default function Login({ onToken }: { onToken: (token: string) => void })
   }
 
   return (
-    <form onSubmit={submit}>
-      <h1>Sign in</h1>
+    <form className="card auth" onSubmit={submit}>
+      <div>
+        <h1>Sign in</h1>
+        <p className="lead">Sign in to join a car's remote session.</p>
+      </div>
       {error && <p role="alert">{error}</p>}
       <label>
         Username

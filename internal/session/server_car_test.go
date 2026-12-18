@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,24 @@ func TestCarWithoutCertificateIsRefused(t *testing.T) {
 	if err == nil {
 		c.CloseNow()
 		t.Fatal("dial without a client certificate succeeded")
+	}
+	if !strings.Contains(err.Error(), "certificate required") { // not just any dial failure
+		t.Fatalf("err = %v, want the TLS certificate-required alert", err)
+	}
+}
+
+func TestCarWithoutVINIsRefused(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: env.CarTLS("")}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, env.CarURL, &websocket.DialOptions{HTTPClient: client})
+	if err == nil {
+		c.CloseNow()
+		t.Fatal("dial with an empty Common Name succeeded")
+	}
+	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("resp = %v, err = %v, want 401", resp, err)
 	}
 }
 

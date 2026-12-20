@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -25,8 +24,10 @@ const MinBatteryVolts = 12.0
 
 // endTimeout bounds telling the service that the owner ended the session; writeTimeout bounds normal replies.
 const (
-	endTimeout   = 2 * time.Second
-	writeTimeout = 5 * time.Second
+	endTimeout        = 2 * time.Second
+	writeTimeout      = 5 * time.Second
+	minStreamInterval = 500 * time.Millisecond
+	maxCarStreams     = 5
 )
 
 type Car struct {
@@ -105,9 +106,21 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 	if engine == nil {
 		engine = NewEngineSim()
 	}
+	// Step the simulated engine at one steady rate so GET and all streams read the same live state.
+	go func() {
+		t := time.NewTicker(500 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				engine.Step()
+			}
+		}
+	}()
 	handler := NewSOVDHandler(c.Fixture, engine)
 	streams := map[string]context.CancelFunc{}
-	var liveEngineDrivers atomic.Int32
 	stopAll := func() {
 		for id, scancel := range streams {
 			scancel()
@@ -157,22 +170,19 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 				}
 				if prev, exists := streams[m.ID]; exists {
 					prev()
+				} else if len(streams) >= maxCarStreams {
+					out = &protocol.Message{Type: protocol.TypeResponse, ID: m.ID, Status: http.StatusTooManyRequests, Body: json.RawMessage(`{"error":"too many streams"}`)}
+					break
 				}
 				interval := time.Duration(m.IntervalMS) * time.Millisecond
 				if interval <= 0 {
 					interval = time.Second
+				} else if interval < minStreamInterval {
+					interval = minStreamInterval
 				}
 				sctx, scancel := context.WithCancel(ctx)
 				streams[m.ID] = scancel
-				if item.ID == "live_engine" {
-					liveEngineDrivers.Add(1)
-				}
-				go func(id string, it DataItem, d time.Duration) {
-					if it.ID == "live_engine" {
-						defer liveEngineDrivers.Add(-1)
-					}
-					streamItem(ctx, sctx, ws, id, it, d, engine, &liveEngineDrivers)
-				}(m.ID, item, interval)
+				go streamItem(ctx, sctx, ws, m.ID, item, interval, engine)
 			case protocol.TypeUnsubscribe:
 				if scancel, exists := streams[m.ID]; exists {
 					scancel()
@@ -196,7 +206,11 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 }
 
 func findDataItem(f []FixtureComponent, path string) (DataItem, bool) {
-	parts := strings.Split(strings.TrimPrefix(path, "/sovd/v1/components/"), "/")
+	rest, ok := strings.CutPrefix(path, "/sovd/v1/components/")
+	if !ok {
+		return DataItem{}, false
+	}
+	parts := strings.Split(rest, "/")
 	if len(parts) != 3 || parts[1] != "data" {
 		return DataItem{}, false
 	}
@@ -213,23 +227,14 @@ func findDataItem(f []FixtureComponent, path string) (DataItem, bool) {
 	return DataItem{}, false
 }
 
-func streamItem(sessionCtx, streamCtx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration, engine *EngineSim, liveDrivers *atomic.Int32) {
+func streamItem(sessionCtx, streamCtx context.Context, ws *websocket.Conn, id string, item DataItem, interval time.Duration, engine *EngineSim) {
 	emit := func(tick int) bool {
 		if streamCtx.Err() != nil {
 			return false
 		}
 		var val any
-		if item.ID == "live_engine" {
-			val = engine.Step()
-		} else if _, isEngineItem := engineItemValue(EngineSnapshot{}, item.ID); isEngineItem {
-			// When live_engine is streaming, read its current snapshot to avoid multi-stepping EngineSim.
-			var snap EngineSnapshot
-			if liveDrivers.Load() > 0 {
-				snap = engine.Current()
-			} else {
-				snap = engine.Step()
-			}
-			val, _ = engineItemValue(snap, item.ID)
+		if v, ok := engineItemValue(engine.Current(), item.ID); ok {
+			val = v
 		} else {
 			val = LiveValue(item, tick)
 		}

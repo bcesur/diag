@@ -329,7 +329,13 @@ func TestCarLiveEngineStreamReflectsLiveMisfireToggle(t *testing.T) {
 	var sawCyl3Misfire bool
 	for i := 0; i < 6; i++ {
 		m := testenv.Recv(t, tech)
-		if m.Type == protocol.TypeSample && strings.Contains(string(m.Body), `"id":3,"misfires":1`) {
+		if m.Type != protocol.TypeSample {
+			continue
+		}
+		var payload struct {
+			Value car.EngineSnapshot `json:"value"`
+		}
+		if err := json.Unmarshal(m.Body, &payload); err == nil && payload.Value.Cylinders[2].Misfires > 0 {
 			sawCyl3Misfire = true
 			break
 		}
@@ -395,11 +401,99 @@ func TestCarScalarEngineGetAndStreamUseEngineSim(t *testing.T) {
 		if err := json.Unmarshal(m.Body, &body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Value != wantCount {
-			t.Fatalf("GET cylinder_2_misfire_count = %v, want %v", body.Value, wantCount)
+		if body.Value < wantCount {
+			t.Fatalf("GET cylinder_2_misfire_count = %v, want >= %v", body.Value, wantCount)
 		}
 		break
 	}
 	owner <- car.ActionEnd
 	<-done
+}
+
+func TestCarGetAdvancesWithoutAnyStream(t *testing.T) {
+	env := testenv.Start(t, session.DefaultConfig())
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), env.CarURL, env.CarTLS(vin),
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}, owner, screen)
+		done <- result{r, err}
+	}()
+	code := <-screen.codes
+	tech := env.DialTech(t)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
+	testenv.Recv(t, tech) // joined
+	testenv.Recv(t, tech) // snapshot
+
+	// With zero streams open, RunSession's single ticker still advances EngineSim.
+	time.Sleep(1200 * time.Millisecond)
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "get-c1", Method: "GET", Path: "/sovd/v1/components/engine/data/cylinder_1_misfire_count"})
+	resp := testenv.Recv(t, tech)
+	if resp.Type != protocol.TypeResponse || resp.ID != "get-c1" || resp.Status != 200 {
+		t.Fatalf("got %+v, want 200 response", resp)
+	}
+	var body struct {
+		Value float64 `json:"value"`
+	}
+	if err := json.Unmarshal(resp.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Value < 1 {
+		t.Fatalf("GET cylinder_1_misfire_count without streams = %v, want >= 1", body.Value)
+	}
+	owner <- car.ActionEnd
+	<-done
+}
+
+func TestCarEnforcesOwnStreamLimitsAndPathPrefix(t *testing.T) {
+	got404 := make(chan int, 1)
+	got429 := make(chan int, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		ctx := r.Context()
+		wsjson.Write(ctx, ws, protocol.Message{Type: protocol.TypeCode, Code: "123456", ExpiresAt: time.Now().Add(time.Minute)})
+		// 1. Path missing /sovd/v1/components/ prefix must be rejected by the car itself.
+		wsjson.Write(ctx, ws, protocol.Message{Type: protocol.TypeSubscribe, ID: "bad-prefix", Path: "battery/data/voltage", IntervalMS: 500})
+		// 2. Six valid subscribes: 6th must be rejected with 429 by the car itself.
+		for i := 1; i <= 6; i++ {
+			wsjson.Write(ctx, ws, protocol.Message{Type: protocol.TypeSubscribe, ID: "c" + string(rune('0'+i)), Path: "/sovd/v1/components/battery/data/voltage", IntervalMS: 1})
+		}
+		for {
+			var m protocol.Message
+			if err := wsjson.Read(ctx, ws, &m); err != nil {
+				return
+			}
+			if m.Type == protocol.TypeResponse && m.ID == "bad-prefix" {
+				got404 <- m.Status
+			}
+			if m.Type == protocol.TypeResponse && m.ID == "c6" {
+				got429 <- m.Status
+				wsjson.Write(ctx, ws, protocol.Message{Type: protocol.TypeEnded, Reason: protocol.ReasonTechnicianLeft})
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	owner, screen := make(chan car.OwnerAction, 1), newScreen()
+	done := make(chan result, 1)
+	go func() {
+		r, err := car.RunSession(context.Background(), "wss"+strings.TrimPrefix(srv.URL, "https"),
+			srv.Client().Transport.(*http.Transport).TLSClientConfig,
+			&car.Car{VIN: vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture()}, owner, screen)
+		done <- result{r, err}
+	}()
+	if st := <-got404; st != 404 {
+		t.Fatalf("missing prefix status = %d, want 404", st)
+	}
+	if st := <-got429; st != 429 {
+		t.Fatalf("6th stream status = %d, want 429", st)
+	}
+	if r := <-done; r.err != nil || r.reason != protocol.ReasonTechnicianLeft {
+		t.Fatalf("RunSession = %q, %v", r.reason, r.err)
+	}
 }

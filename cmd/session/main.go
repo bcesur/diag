@@ -58,6 +58,7 @@ func main() {
 	carMux := http.NewServeMux()
 	carMux.Handle("/car", s.CarHandler())
 	carLn, err := tls.Listen("tcp", carAddr, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{cert},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    cas,
@@ -67,7 +68,10 @@ func main() {
 	}
 	techMux := http.NewServeMux()
 	techMux.Handle("/tech", s.TechHandler())
-	techLn, err := tls.Listen("tcp", techAddr, &tls.Config{Certificates: []tls.Certificate{cert}})
+	techLn, err := tls.Listen("tcp", techAddr, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+	})
 	if err != nil {
 		fail("listen tech", "err", err)
 	}

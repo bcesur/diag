@@ -4,6 +4,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/lestrrat-go/httprc/v3"
 	"github.com/lestrrat-go/jwx/v3/jwk"
@@ -12,8 +13,9 @@ import (
 
 // Technician is the signed-in user behind a verified ID token.
 type Technician struct {
-	Subject string
-	Name    string
+	Subject   string
+	Name      string
+	ExpiresAt time.Time
 }
 
 // Verifier checks Cognito ID tokens against the pool's cached JWKS.
@@ -58,7 +60,8 @@ func (v *Verifier) Verify(ctx context.Context, idToken string) (Technician, erro
 	if sub == "" {
 		return Technician{}, fmt.Errorf("invalid token: no sub")
 	}
-	t := Technician{Subject: sub}
+	exp, _ := tok.Expiration()
+	t := Technician{Subject: sub, ExpiresAt: exp}
 	for _, claim := range []string{"name", "email", "cognito:username"} {
 		var s string
 		if tok.Get(claim, &s) == nil && s != "" {

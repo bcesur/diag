@@ -99,8 +99,8 @@ func TestValidIDToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Technician{Subject: "tech-1", Name: "Alice Technician"}); got != want {
-		t.Fatalf("got %+v, want %+v", got, want)
+	if got.Subject != "tech-1" || got.Name != "Alice Technician" || !got.ExpiresAt.After(time.Now()) {
+		t.Fatalf("got %+v, want Subject tech-1, Name Alice Technician, future ExpiresAt", got)
 	}
 }
 

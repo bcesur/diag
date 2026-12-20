@@ -377,3 +377,17 @@ func TestCar404SubscribeFreesStreamSlot(t *testing.T) {
 		t.Fatalf("after 404s got %+v, want subscribe ok1", m)
 	}
 }
+
+type expiringVerifier struct{ ttl time.Duration }
+
+func (v expiringVerifier) Verify(_ context.Context, _ string) (auth.Technician, error) {
+	return auth.Technician{Subject: "tech-1", Name: "Alice Technician", ExpiresAt: time.Now().Add(v.ttl)}, nil
+}
+
+func TestExpiredTokenEndsLiveSession(t *testing.T) {
+	cfg := session.DefaultConfig()
+	cfg.Verifier = expiringVerifier{ttl: 80 * time.Millisecond}
+	env := testenv.Start(t, cfg)
+	car, _, _ := startSession(t, env, vin, "alice-token")
+	expectEnded(t, car, protocol.ReasonTechnicianLeft)
+}

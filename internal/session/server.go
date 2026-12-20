@@ -236,7 +236,13 @@ func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
 	send(ws, protocol.Message{Type: protocol.TypeJoined, VIN: c.vin, Technician: name})
 	send(c.ws, protocol.Message{Type: protocol.TypeSnapshotRequest})
 
-	s.relay(ctx, ws, c, tech)
+	rctx := ctx
+	if !tech.ExpiresAt.IsZero() {
+		var rcancel context.CancelFunc
+		rctx, rcancel = context.WithDeadline(ctx, tech.ExpiresAt)
+		defer rcancel()
+	}
+	s.relay(rctx, ws, c, tech)
 
 	s.mu.Lock()
 	mine := s.cars[c.vin] == c // else the car's side or a replacement ended it

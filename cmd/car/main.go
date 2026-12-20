@@ -48,7 +48,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "CA certificate: no PEM certificate in ca.pem")
 		os.Exit(1)
 	}
-	tlsCfg := &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{cert}}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert}}
 
 	c := car.Car{VIN: *vin, Gear: "P", BatteryVolts: 12.4, Fixture: car.DefaultFixture(), Engine: car.NewEngineSim()}
 	// The console and the session goroutine share only running (under mu) and owner.

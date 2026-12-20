@@ -333,23 +333,30 @@ func TestSlowTechnicianDropsSamplesWithoutBlockingEnd(t *testing.T) {
 	const path = "/sovd/v1/components/battery/data/voltage"
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: path, IntervalMS: 500})
 	expect(t, car, protocol.TypeSubscribe)
-	// Flood more samples than the bounded queue while tech does not read, then end.
-	for i := 0; i < 40; i++ {
-		testenv.Send(t, car, protocol.Message{Type: protocol.TypeSample, ID: "s1", TS: "2026-12-18T00:00:00Z", Body: json.RawMessage(`{"id":"voltage","value":12.4,"unit":"V"}`)})
+	// Flood 1,500 × ~28 KB samples (~42 MB, exceeding OS loopback TCP buffers) while tech
+	// does not read, so the server must drop samples and still deliver ended promptly.
+	const total = 1500
+	bigBody := json.RawMessage(`{"id":"voltage","value":12.4,"pad":"` + strings.Repeat("a", 28000) + `"}`)
+	for i := 0; i < total; i++ {
+		testenv.Send(t, car, protocol.Message{Type: protocol.TypeSample, ID: "s1", TS: "2026-12-18T00:00:00Z", Body: bigBody})
 	}
 	testenv.Send(t, car, protocol.Message{Type: protocol.TypeEnd, Reason: protocol.ReasonNotParked})
-	// Drain any queued samples until ended arrives.
+	received := 0
 	for {
 		m := testenv.Recv(t, tech)
 		if m.Type == protocol.TypeEnded {
 			if m.Reason != protocol.ReasonNotParked {
 				t.Fatalf("ended reason = %q, want not_parked", m.Reason)
 			}
+			if received >= total {
+				t.Fatalf("received %d/%d samples, expected backpressure drops", received, total)
+			}
 			return
 		}
 		if m.Type != protocol.TypeSample {
 			t.Fatalf("unexpected message %+v while draining", m)
 		}
+		received++
 	}
 }
 

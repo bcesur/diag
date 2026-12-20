@@ -10,7 +10,7 @@ import (
 
 func do(t *testing.T, method, path string) (int, map[string]any) {
 	t.Helper()
-	resp := Serve(NewSOVDHandler(DefaultFixture()), protocol.Message{ID: "t", Method: method, Path: path})
+	resp := Serve(NewSOVDHandler(DefaultFixture(), NewEngineSim()), protocol.Message{ID: "t", Method: method, Path: path})
 	if resp.ID != "t" {
 		t.Fatalf("id = %q, want t", resp.ID)
 	}
@@ -105,7 +105,7 @@ func TestSnapshotHasFaultsAndVersions(t *testing.T) {
 
 func TestNewParkedCarSignals(t *testing.T) {
 	status, body := do(t, "GET", "/sovd/v1/components/engine/data/short_term_fuel_trim")
-	if status != 200 || body["value"] != 6.5 || body["unit"] != "%" {
+	if status != 200 || body["value"] != 0.0 || body["unit"] != "%" {
 		t.Fatalf("fuel trim: status %d body %v", status, body)
 	}
 	status, body = do(t, "GET", "/sovd/v1/components/brakes/data/lf_wheel_sensor_status")
@@ -138,24 +138,11 @@ func TestLiveValue(t *testing.T) {
 		t.Fatal("voltage did not vary across ticks")
 	}
 
-	misfire := DataItem{ID: "cylinder_1_misfire_count", Value: 0}
-	prev := -1
+	draw := DataItem{ID: "current_draw", Value: -8.5, Unit: "A"}
 	for tick := 0; tick < 10; tick++ {
-		cur := LiveValue(misfire, tick).(int)
-		if cur < prev {
-			t.Fatalf("misfire decreased at tick %d: %d < %d", tick, cur, prev)
-		}
-		prev = cur
-	}
-	if prev == 0 {
-		t.Fatal("misfire count never incremented across 10 ticks")
-	}
-
-	o2 := DataItem{ID: "o2_voltage", Value: 0.45, Unit: "V"}
-	for tick := 0; tick < 10; tick++ {
-		v := LiveValue(o2, tick).(float64)
-		if v < 0.10 || v > 0.90 {
-			t.Fatalf("tick %d o2_voltage = %v, out of [0.10, 0.90]", tick, v)
+		v := LiveValue(draw, tick).(float64)
+		if v < -9.0 || v > -8.0 {
+			t.Fatalf("tick %d current_draw = %v, out of [-9.0, -8.0]", tick, v)
 		}
 	}
 

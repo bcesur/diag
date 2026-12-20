@@ -60,32 +60,15 @@ func DefaultFixture() []FixtureComponent {
 	}
 }
 
-// LiveValue returns a deterministic simulated live reading for item at the given tick.
+// LiveValue returns a deterministic simulated live reading for non-engine items at the given tick.
 func LiveValue(item DataItem, tick int) any {
 	round2 := func(v float64) float64 { return math.Round(v*100) / 100 }
 	wave := math.Sin(float64(tick) * 0.7)
 	switch item.ID {
-	case "cylinder_1_misfire_count":
-		base, _ := item.Value.(int)
-		return base + tick/3
-	case "o2_voltage":
-		return round2(0.50 + 0.35*math.Sin(float64(tick)*1.1))
 	case "voltage":
 		base, _ := item.Value.(float64)
 		sag := math.Min(float64(tick)*0.005, 0.12)
 		return round2(base - sag + 0.03*wave)
-	case "engine_speed":
-		base, _ := item.Value.(int)
-		if base == 0 {
-			return 0
-		}
-		return base + int(math.Round(18*wave))
-	case "coolant_temp":
-		base, _ := item.Value.(int)
-		return round2(float64(base) + 0.4*wave)
-	case "short_term_fuel_trim":
-		base, _ := item.Value.(float64)
-		return round2(base + 0.8*wave)
 	case "current_draw":
 		base, _ := item.Value.(float64)
 		return round2(base + 0.35*wave)

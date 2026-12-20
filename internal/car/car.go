@@ -105,7 +105,7 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 	if engine == nil {
 		engine = NewEngineSim()
 	}
-	handler := NewSOVDHandlerWithEngine(c.Fixture, engine)
+	handler := NewSOVDHandler(c.Fixture, engine)
 	streams := map[string]context.CancelFunc{}
 	var liveEngineDrivers atomic.Int32
 	stopAll := func() {

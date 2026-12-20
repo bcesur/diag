@@ -190,16 +190,17 @@ func TestCarStreamsSamplesAndStopsOnUnsubscribe(t *testing.T) {
 	}
 
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeUnsubscribe, ID: "s1"})
-	// Drain at most one in-flight sample, then verify silence for > interval.
-	time.Sleep(100 * time.Millisecond)
-	owner <- car.ActionEnd
+	// Send a fence request so we know the car has processed the preceding unsubscribe,
+	// then verify no further samples arrive for longer than the 500ms interval.
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "fence", Method: "GET", Path: "/sovd/v1/components/battery/data/voltage"})
 	for {
 		m := testenv.Recv(t, tech)
-		if m.Type == protocol.TypeEnded {
+		if m.Type == protocol.TypeResponse && m.ID == "fence" {
 			break
 		}
 	}
-	if r := <-done; r.err != nil || r.reason != protocol.ReasonOwnerEnded {
+	testenv.ExpectSilence(t, tech, 700*time.Millisecond)
+	if r := <-done; r.err != nil || r.reason != protocol.ReasonTechnicianLeft {
 		t.Fatalf("RunSession = %q, %v", r.reason, r.err)
 	}
 }

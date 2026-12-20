@@ -19,14 +19,9 @@ func notFound(w http.ResponseWriter) {
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 }
 
-// NewSOVDHandler serves the read-only SOVD routes over the fixture.
-func NewSOVDHandler(f []FixtureComponent) http.Handler {
-	return NewSOVDHandlerWithEngine(f, nil)
-}
-
-// NewSOVDHandlerWithEngine serves the read-only SOVD routes, reading live engine items
+// NewSOVDHandler serves the read-only SOVD routes, reading live engine items
 // from engine when non-nil.
-func NewSOVDHandlerWithEngine(f []FixtureComponent, engine *EngineSim) http.Handler {
+func NewSOVDHandler(f []FixtureComponent, engine *EngineSim) http.Handler {
 	find := func(id string) *FixtureComponent {
 		for i := range f {
 			if f[i].ID == id {

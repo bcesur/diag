@@ -252,7 +252,7 @@ export default function SessionView({
         </form>
       )}
       {genericStreams.length > 0 && (
-        <section className="card" aria-live="polite">
+        <section className="card">
           <div className="streams-head">
             <h2>Live streams</h2>
             <span className="stream-meta">{activeCount} / {MAX_STREAMS} active</span>
@@ -264,7 +264,7 @@ export default function SessionView({
                   <div className="stream-name mono">{streamLabel(st.path)}</div>
                   <div className="stream-meta">
                     every {st.intervalMs} ms · {formatTime(st.ts)}
-                    {st.error && <span className="tag confirmed"> {st.error}</span>}
+                    {st.error && <span className="tag confirmed" role="status"> {st.error}</span>}
                   </div>
                 </div>
                 <div className="stream-val">

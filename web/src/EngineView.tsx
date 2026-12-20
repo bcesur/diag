@@ -137,7 +137,7 @@ export default function EngineView({
           })}
         </svg>
 
-        <dl className="engine-metrics" aria-live="polite">
+        <dl className="engine-metrics">
           <div>
             <dt>Engine speed</dt>
             <dd className="mono">

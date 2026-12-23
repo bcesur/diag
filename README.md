@@ -2,7 +2,7 @@
 
 A proof of concept for live remote diagnosis: the owner starts a session in the parked car, the technician joins with a one-time code, and a session service relays read-only SOVD requests and live telemetry streams between the technician's browser and the car. Every session opens with a fault snapshot.
 
-> Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core. The architecture, with hand-drawn diagrams, is also in [remote-diagnosis-architecture.html](remote-diagnosis-architecture.html).
+> Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core. The architecture, with hand-drawn diagrams, is also in [remote-diagnosis-architecture.html](remote-diagnosis-architecture.html). For a detailed guide to SOVD and how this PoC maps to it, see [docs/sovd.md](docs/sovd.md).
 
 - [Overview](#overview)
 - [Seven decisions shape the design](#seven-decisions-shape-the-design)
@@ -10,6 +10,7 @@ A proof of concept for live remote diagnosis: the owner starts a session in the 
 - [Every hop has its own protection](#every-hop-has-its-own-protection)
 - [Production adds the always-on channel](#production-adds-the-always-on-channel)
 - [What the prototype needs](#what-the-prototype-needs)
+- [Endpoints](#endpoints)
 - [Run the PoC](#run-the-poc)
 
 ## Overview
@@ -114,15 +115,15 @@ Each zone boundary is a trust boundary. The browser never talks to the car direc
 - Read-only requests in the PoC
 
 **Session service**
-- Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)
-- Codes work once and expire after 10 minutes, and a few wrong tries lock out the technician
+- Accepts a car only over TLS 1.3 mTLS with a valid certificate (carrying its VIN) from the carmaker's certificate authority (a test one in the PoC)
+- Codes work once and expire after 10 minutes, a few wrong tries lock out the technician, and live sessions end automatically when the technician's ID token expires
 - Relays only read-only requests and bounded data-item streams (≥500 ms interval, max 5 streams per session), logging each request and stream start/stop: who, which car, what and when
 
 **Car**
 - Connects only when parked with enough battery
 - Shows who is connected; the owner can end it at any time
 - Closes the session as soon as it leaves Park
-- Answers only a fixed list of read requests
+- Answers only a fixed list of read requests and independently enforces its own stream limits (≥500 ms interval, max 5 active streams)
 
 ## Production adds the always-on channel
 
@@ -145,11 +146,33 @@ Production keeps the PoC's session connection and adds the always-on channel the
 |---|---|
 | **Technician login** | Cognito user pool with a test user, on [Floci](https://github.com/floci-io/floci); company SSO isn't tested locally |
 | **Session service** | One service holding codes and sessions in memory, running as a single instance |
-| **Car** | A Go simulator acting as the internet-connected ECU: an SOVD-style API with parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket |
+| **Car** | A Go simulator acting as the internet-connected ECU: an SOVD-style API with an inline-4 engine simulator (`misfire <1-4> on\|off`, `misfire clear`), parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket |
 | **Car certificates** | A test certificate authority you create, with one certificate per test car |
-| **Web app** | Sign-in, code entry, the fault snapshot view, on-demand requests, and live telemetry stream cards with sparklines |
+| **Web app** | Sign-in, code entry, the fault snapshot view, a live inline-4 engine cutaway (**Watch engine**), on-demand requests, and live telemetry stream cards with sparklines |
 
 Nothing else from AWS is needed for the PoC. What it can't show realistically: real carmaker certificates and mobile-network delays.
+
+## Endpoints
+
+**Session service (`cmd/session`)**
+
+| Endpoint | Transport & Auth | Purpose |
+|---|---|---|
+| `wss://<host>:8443/car` | TLS 1.3 **mTLS** (car client cert carrying VIN) | Outbound car connection: `hello`, `session_ready`, relayed SOVD requests and live streams |
+| `wss://<host>:8444/tech` | TLS 1.3 + Cognito JWT on `join` | Technician browser connection: code entry, fault `snapshot`, on-demand requests, and `subscribe`/`sample` streams |
+
+**Tunneled read-only SOVD routes (`cmd/car`)**
+
+| Route | Purpose |
+|---|---|
+| `GET /sovd/v1/components` | List simulated vehicle components (`engine`, `battery`, `brakes`, `body`) |
+| `GET /sovd/v1/components/{component}/faults` | Read fault codes (DTCs) for a component |
+| `GET /sovd/v1/components/{component}/data` | List available data items for a component |
+| `GET /sovd/v1/components/{component}/data/{item}` | Read a single data item, or stream it via `subscribe` (including `engine/data/live_engine` for the inline-4 cutaway) |
+
+**Local dev services**
+- `http://localhost:4566` — Floci local Cognito endpoint (`InitiateAuth` and JWKS verification)
+- `http://localhost:5173` — Technician web app (Vite dev server)
 
 ## Run the PoC
 
@@ -193,4 +216,4 @@ Terminal C, the web app. Open http://localhost:5173 and sign in as `alice` / `Di
 cd web && npm install && npm run dev
 ```
 
-The web app shows `TSTCAR00000000001` and its components. In the car console, `drive` ends the session and `park` makes the car ready for a new `start`.
+The web app shows `TSTCAR00000000001` and its components. Click **Watch engine** to stream the inline-4 cutaway; in the car console, try `misfire 3 on`, `misfire 1 off`, or `misfire clear` live, `drive` to end the session, and `park` to make the car ready for a new `start`.

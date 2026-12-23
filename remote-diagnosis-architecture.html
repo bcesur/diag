@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Remote diagnosis architecture</title>
-<meta name="claude:search" content="An architecture page for a live remote car diagnosis proof of concept, drawn as diagrams. It shows the system overview, the pairing-code and live session sequence, the security boundaries between workshop, cloud and car, and what production adds. It also lists the key decisions, open questions and what the prototype needs. It reads like a software design doc or system architecture sketch.">
+<meta name="claude:search" content="An architecture page for a live remote car diagnosis proof of concept, drawn as diagrams. It shows the system overview, the pairing-code and live session sequence, the security boundaries between workshop, cloud and car, and what production adds. It also lists the key decisions and what the prototype needs. It reads like a software design doc or system architecture sketch.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
@@ -57,8 +57,6 @@ td:first-child{font-weight:700;width:30%}
 .cols>div{background:var(--panel);border-radius:12px;padding:16px 18px}
 ul,ol{margin:0;padding-left:20px}
 li{margin:5px 0}
-.qs{background:var(--panel);border-radius:12px;padding:18px 18px 18px 38px;margin-top:18px}
-.qs li{max-width:75ch}
 strong{font-weight:700}
 @media(max-width:600px){table{font-size:14px}td:first-child{width:38%}}
 </style>
@@ -228,8 +226,8 @@ strong{font-weight:700}
 </figure>
 <div class="cols">
 <div><h3>Workshop</h3><ul><li>Technicians sign in with the company account and MFA</li><li>A code only works for a signed-in technician</li><li>Read-only requests in the PoC</li></ul></div>
-<div><h3>Session service</h3><ul><li>Accepts a car only with a valid certificate from the carmaker's certificate authority (a test one in the PoC)</li><li>Codes work once and expire after 10 minutes, and a few wrong tries lock out the technician</li><li>Relays only read-only requests and bounded data-item streams (&ge;500 ms interval, max 5 streams per session), logging each request and stream start/stop: who, which car, what and when</li></ul></div>
-<div><h3>Car</h3><ul><li>Connects only when parked with enough battery</li><li>Shows who is connected; the owner can end it at any time</li><li>Closes the session as soon as it leaves Park</li><li>Answers only a fixed list of read requests</li></ul></div>
+<div><h3>Session service</h3><ul><li>Accepts a car only over TLS 1.3 mTLS with a valid certificate (carrying its VIN) from the carmaker's certificate authority (a test one in the PoC)</li><li>Codes work once and expire after 10 minutes, a few wrong tries lock out the technician, and live sessions end automatically when the technician's ID token expires</li><li>Relays only read-only requests and bounded data-item streams (&ge;500 ms interval, max 5 streams per session), logging each request and stream start/stop: who, which car, what and when</li></ul></div>
+<div><h3>Car</h3><ul><li>Connects only when parked with enough battery</li><li>Shows who is connected; the owner can end it at any time</li><li>Closes the session as soon as it leaves Park</li><li>Answers only a fixed list of read requests and independently enforces its own stream limits (&ge;500 ms interval, max 5 active streams)</li></ul></div>
 </div>
 </div>
 </section>
@@ -274,9 +272,9 @@ strong{font-weight:700}
 <tbody>
 <tr><td>Technician login</td><td>Cognito user pool with a test user, on Floci; company SSO isn't tested locally</td></tr>
 <tr><td>Session service</td><td>One service holding codes and sessions in memory, running as a single instance</td></tr>
-<tr><td>Car</td><td>A Go simulator acting as the internet-connected ECU: an SOVD-style API with parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket</td></tr>
+<tr><td>Car</td><td>A Go simulator acting as the internet-connected ECU: an SOVD-style API with an inline-4 engine simulator (<code>misfire &lt;1-4&gt; on|off</code>, <code>misfire clear</code>), parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket</td></tr>
 <tr><td>Car certificates</td><td>A test certificate authority you create, with one certificate per test car</td></tr>
-<tr><td>Web app</td><td>Sign-in, code entry, the fault snapshot view, on-demand requests, and live telemetry stream cards with sparklines</td></tr>
+<tr><td>Web app</td><td>Sign-in, code entry, the fault snapshot view, a live inline-4 engine cutaway (<strong>Watch engine</strong>), on-demand requests, and live telemetry stream cards with sparklines</td></tr>
 </tbody>
 </table>
 <p class="note" style="margin-top:12px">Nothing else from AWS is needed for the PoC. What it can't show realistically: real carmaker certificates and mobile-network delays.</p>

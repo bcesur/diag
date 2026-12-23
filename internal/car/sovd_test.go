@@ -30,6 +30,29 @@ func items(t *testing.T, body map[string]any) []any {
 	return l
 }
 
+func TestVersionInfo(t *testing.T) {
+	status, body := do(t, "GET", "/version-info")
+	if status != 200 {
+		t.Fatalf("status = %d", status)
+	}
+	info, ok := body["sovd_info"].([]any)
+	if !ok || len(info) != 1 {
+		t.Fatalf("sovd_info = %v", body["sovd_info"])
+	}
+	v := info[0].(map[string]any)
+	if v["version"] != "1.0.0" || v["base_uri"] != "/sovd/v1" {
+		t.Fatalf("entry = %v", v)
+	}
+	vendor, ok := v["vendor_info"].(map[string]any)
+	if !ok || vendor["name"] != "diag-poc" {
+		t.Fatalf("vendor_info = %v", v["vendor_info"])
+	}
+	status, _ = do(t, "POST", "/version-info")
+	if status != 405 {
+		t.Fatalf("POST /version-info status = %d, want 405", status)
+	}
+}
+
 func TestComponentsListsThreeWithVersions(t *testing.T) {
 	status, body := do(t, "GET", "/sovd/v1/components")
 	if status != 200 {
@@ -86,20 +109,10 @@ func TestWriteMethodsAreRejected(t *testing.T) {
 	}
 }
 
-func TestSnapshotHasFaultsAndVersions(t *testing.T) {
-	s := Snapshot(DefaultFixture())
-	if len(s) != 3 {
-		t.Fatalf("len = %d", len(s))
-	}
-	if s[0].Faults[0].Code != "P0301" || s[0].Version != "4.2.1" {
-		t.Fatalf("engine = %+v", s[0])
-	}
-	b, err := json.Marshal(s[2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"faults":[]`) {
-		t.Fatalf("battery json = %s", b)
+func TestEmptyFaultsIsJSONArray(t *testing.T) {
+	resp := Serve(NewSOVDHandler(DefaultFixture(), NewEngineSim()), protocol.Message{ID: "t", Method: "GET", Path: "/sovd/v1/components/battery/faults"})
+	if resp.Status != 200 || !strings.Contains(string(resp.Body), `"items":[]`) {
+		t.Fatalf("battery faults = %d %s", resp.Status, resp.Body)
 	}
 }
 

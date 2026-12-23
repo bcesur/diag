@@ -1,5 +1,7 @@
 # Live Telemetry Streaming & Dashboard Implementation Plan
 
+> **Historical note:** Implemented in December 2026. Kept as history; the code and README are current.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add live read-only telemetry streaming (`subscribe` / `sample` / `unsubscribe`) over the existing WebSockets with enriched parked-car OBD-II/UDS signals, apply a `ui-ux-pro-max` Minimalism & Swiss Style dashboard UI with inline SVG sparklines, and update `README.md` and `remote-diagnosis-architecture.html` (removing Open questions).

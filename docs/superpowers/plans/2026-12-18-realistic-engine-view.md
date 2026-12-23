@@ -1,5 +1,7 @@
 # Realistic Inline-4 Engine Simulation & Live Cutaway View Plan
 
+> **Historical note:** Implemented in December 2026. Kept as history; the code and README are current.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a thread-safe inline-4 engine simulator with intermittent per-cylinder misfire bursts, coupled RPM/fuel-trim/O2 physics, live `cmd/car` misfire commands, and a technical SVG inline-4 engine cutaway view in the technician web app.

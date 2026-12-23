@@ -69,12 +69,21 @@ func TestFullSession(t *testing.T) {
 	if m := testenv.Recv(t, tech); m.Type != protocol.TypeJoined {
 		t.Fatalf("got %+v, want joined", m)
 	}
-	snap := testenv.Recv(t, tech)
-	if snap.Type != protocol.TypeSnapshot || len(snap.Components) != 3 || snap.Components[0].Faults[0].Code != "P0301" {
-		t.Fatalf("snapshot = %+v", snap)
-	}
 	if got := <-screen.connected; got != "Alice Technician" {
 		t.Fatalf("connected = %q", got)
+	}
+	// Pure SOVD discovery sequence: /version-info -> /components -> /faults -> /data/{item}.
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "v1", Method: "GET", Path: "/version-info"})
+	if resp := testenv.Recv(t, tech); resp.Type != protocol.TypeResponse || resp.ID != "v1" || resp.Status != 200 || !strings.Contains(string(resp.Body), `"/sovd/v1"`) {
+		t.Fatalf("version-info = %+v body %s", resp, resp.Body)
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "c1", Method: "GET", Path: "/sovd/v1/components"})
+	if resp := testenv.Recv(t, tech); resp.Type != protocol.TypeResponse || resp.ID != "c1" || resp.Status != 200 || !strings.Contains(string(resp.Body), `"engine"`) {
+		t.Fatalf("components = %+v body %s", resp, resp.Body)
+	}
+	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "f1", Method: "GET", Path: "/sovd/v1/components/engine/faults"})
+	if resp := testenv.Recv(t, tech); resp.Type != protocol.TypeResponse || resp.ID != "f1" || resp.Status != 200 || !strings.Contains(string(resp.Body), `"P0301"`) {
+		t.Fatalf("faults = %+v body %s", resp, resp.Body)
 	}
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeRequest, ID: "r1", Method: "GET", Path: "/sovd/v1/components/battery/data/voltage"})
 	resp := testenv.Recv(t, tech)
@@ -107,7 +116,6 @@ func TestOwnerEndsSession(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 	<-screen.connected
 	owner <- car.ActionEnd
 	if m := testenv.Recv(t, tech); m.Type != protocol.TypeEnded || m.Reason != protocol.ReasonOwnerEnded {
@@ -177,7 +185,6 @@ func TestCarStreamsSamplesAndStopsOnUnsubscribe(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: "/sovd/v1/components/battery/data/voltage", IntervalMS: 500})
 	s1 := testenv.Recv(t, tech)
@@ -218,7 +225,6 @@ func TestCarStreamUnknownItemReturns404(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: "/sovd/v1/components/battery/data/nope", IntervalMS: 500})
 	resp := testenv.Recv(t, tech)
@@ -242,7 +248,6 @@ func TestCarLeaveParkStopsActiveStreams(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "s1", Path: "/sovd/v1/components/engine/data/o2_voltage", IntervalMS: 500})
 	if m := testenv.Recv(t, tech); m.Type != protocol.TypeSample {
@@ -276,7 +281,6 @@ func TestRapidUnsubscribeKeepsSessionAlive(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 
 	for i := 0; i < 10; i++ {
 		id := "s" + string(rune('a'+i))
@@ -312,7 +316,6 @@ func TestCarLiveEngineStreamReflectsLiveMisfireToggle(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "eng1", Path: "/sovd/v1/components/engine/data/live_engine", IntervalMS: 500})
 	first := testenv.Recv(t, tech)
@@ -362,7 +365,6 @@ func TestCarScalarEngineGetAndStreamUseEngineSim(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 
 	// Healthy engine: streamed short_term_fuel_trim must come from EngineSim (~0%), not fixture (+6.5%).
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeSubscribe, ID: "trim1", Path: "/sovd/v1/components/engine/data/short_term_fuel_trim", IntervalMS: 500})
@@ -423,7 +425,6 @@ func TestCarGetAdvancesWithoutAnyStream(t *testing.T) {
 	tech := env.DialTech(t)
 	testenv.Send(t, tech, protocol.Message{Type: protocol.TypeJoin, Token: "alice-token", Code: code})
 	testenv.Recv(t, tech) // joined
-	testenv.Recv(t, tech) // snapshot
 
 	// With zero streams open, RunSession's single ticker still advances EngineSim.
 	time.Sleep(1200 * time.Millisecond)

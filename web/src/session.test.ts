@@ -2,12 +2,15 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { Message } from './protocol'
 import {
   activeStreamCount,
+  COMPONENTS_REQ_ID,
+  FAULTS_REQ_PREFIX,
   initialState,
   MAX_STREAM_HISTORY,
   openSession,
   reduce,
   startStream,
   stopStream,
+  VERSION_INFO_REQ_ID,
   type SessionState,
 } from './session'
 
@@ -20,12 +23,38 @@ test('joined goes live with vin and technician', () => {
   expect(s.technician).toBe('Alice Technician')
 })
 
-test('snapshot is stored', () => {
-  const s = reduce(initialState, {
-    type: 'snapshot',
-    components: [{ id: 'engine', name: 'Engine', version: '1', faults: [] }],
+test('SOVD discovery sequence populates components and faults', () => {
+  let s = reduce(initialState, {
+    type: 'response',
+    id: VERSION_INFO_REQ_ID,
+    status: 200,
+    body: { sovd_info: [{ version: '1.0.0', base_uri: '/v1/' }] },
   })
-  expect(s.snapshot?.[0].id).toBe('engine')
+  expect(s.sovdVersion).toBe('1.0.0')
+  expect(s.baseUri).toBe('/v1')
+
+  s = reduce(s, {
+    type: 'response',
+    id: COMPONENTS_REQ_ID,
+    status: 200,
+    body: {
+      items: [
+        { id: 'engine', name: 'Engine', version: '4.2.1' },
+        { id: 'battery', name: 'Battery', version: '1.1.0' },
+      ],
+    },
+  })
+  expect(s.snapshot?.map((c) => c.id)).toEqual(['engine', 'battery'])
+  expect(s.snapshot?.[0].faults).toEqual([])
+
+  s = reduce(s, {
+    type: 'response',
+    id: `${FAULTS_REQ_PREFIX}engine`,
+    status: 200,
+    body: { items: [{ code: 'P0301', description: 'Cylinder 1 misfire', status: 'confirmed' }] },
+  })
+  expect(s.snapshot?.[0].faults[0].code).toBe('P0301')
+  expect(s.snapshot?.[1].faults).toEqual([])
 })
 
 test('response fills its exchange', () => {
@@ -142,6 +171,17 @@ test('stopStream removes the stream and error response excludes stream from acti
   expect(activeStreamCount(s)).toBe(0)
   s = stopStream(s, 's1')
   expect(s.streams).toHaveLength(0)
+})
+
+test('version-info error keeps default baseUri', () => {
+  const unchanged = reduce(initialState, {
+    type: 'response',
+    id: VERSION_INFO_REQ_ID,
+    status: 404,
+    body: { error: 'not found' },
+  })
+  expect(unchanged.baseUri).toBe('/sovd/v1')
+  expect(unchanged.sovdVersion).toBeUndefined()
 })
 
 test('live_engine sample stores structured engine snapshot without adding to numeric history', () => {

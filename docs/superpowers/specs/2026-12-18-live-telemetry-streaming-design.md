@@ -1,7 +1,9 @@
 # Live Telemetry Streaming & Dashboard Design
 
+> **Historical note:** Implemented in December 2026. Kept as history; the code and README are current.
+
 **Date:** 2026-12-18
-**Status:** Draft for approval
+**Status:** Implemented (historical design doc)
 
 ## Intent & Why
 
@@ -67,5 +69,5 @@ Add three message types alongside `request` / `response`:
   - Accessibility: `aria-live="polite"` on stream status/errors, `role="img"` + `aria-label` on sparklines, stable `key={stream.id}`, and color paired with text labels for fault statuses.
 
 ### 5. Documentation (`README.md`, `remote-diagnosis-architecture.html`)
-- Remove the **Open questions** section and its Table of Contents / navigation link from both [README.md](file:///Users/b.cesur/Desktop/hacking/diag/README.md) and [remote-diagnosis-architecture.html](file:///Users/b.cesur/Desktop/hacking/diag/remote-diagnosis-architecture.html).
+- Remove the **Open questions** section and its Table of Contents / navigation link from both [README.md](../../../README.md) and [remote-diagnosis-architecture.html](../../../remote-diagnosis-architecture.html).
 - Update the overview/sequence/prototype descriptions in both files to reflect live telemetry streaming alongside on-demand SOVD requests.

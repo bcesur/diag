@@ -10,7 +10,6 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/bcesur/diag/internal/auth"
-	simcar "github.com/bcesur/diag/internal/car"
 	"github.com/bcesur/diag/internal/protocol"
 	"github.com/bcesur/diag/internal/session"
 	"github.com/bcesur/diag/internal/testenv"
@@ -57,16 +56,13 @@ func join(t *testing.T, env *testenv.Env, token, code string) *websocket.Conn {
 	return tech
 }
 
-// startSession links a new car vin to a technician signed in with token, through the snapshot.
+// startSession links a new car vin to a technician signed in with token.
 func startSession(t *testing.T, env *testenv.Env, vin, token string) (car, tech *websocket.Conn, code string) {
 	t.Helper()
 	car, code = dialCar(t, env, vin)
 	tech = join(t, env, token, code)
 	expect(t, car, protocol.TypeStarted)
-	expect(t, car, protocol.TypeSnapshotRequest)
-	testenv.Send(t, car, protocol.Message{Type: protocol.TypeSnapshot, Components: simcar.Snapshot(simcar.DefaultFixture())})
 	expect(t, tech, protocol.TypeJoined)
-	expect(t, tech, protocol.TypeSnapshot)
 	return car, tech, code
 }
 
@@ -83,20 +79,15 @@ func roundTrip(t *testing.T, car, tech *websocket.Conn) {
 	}
 }
 
-func TestJoinStartsSessionWithSnapshot(t *testing.T) {
+func TestJoinStartsSession(t *testing.T) {
 	env := testenv.Start(t, session.DefaultConfig())
 	car, code := dialCar(t, env, vin)
 	tech := join(t, env, "alice-token", code)
 	if m := expect(t, car, protocol.TypeStarted); m.Technician != "Alice Technician" {
 		t.Fatalf("started technician = %q, want Alice Technician", m.Technician)
 	}
-	expect(t, car, protocol.TypeSnapshotRequest)
-	testenv.Send(t, car, protocol.Message{Type: protocol.TypeSnapshot, Components: simcar.Snapshot(simcar.DefaultFixture())})
 	if m := expect(t, tech, protocol.TypeJoined); m.VIN != vin {
 		t.Fatalf("joined VIN = %q, want %q", m.VIN, vin)
-	}
-	if m := expect(t, tech, protocol.TypeSnapshot); len(m.Components) == 0 || m.Components[0].ID != "engine" {
-		t.Fatalf("snapshot components = %+v, want engine first", m.Components)
 	}
 }
 

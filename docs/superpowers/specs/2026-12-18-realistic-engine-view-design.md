@@ -1,7 +1,9 @@
 # Realistic Inline-4 Engine Simulation & Live Cutaway View Design
 
+> **Historical note:** Implemented in December 2026. Kept as history; the code and README are current.
+
 **Date:** 2026-12-18
-**Status:** Draft for approval
+**Status:** Implemented (historical design doc)
 
 ## Intent & Why
 

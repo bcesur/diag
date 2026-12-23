@@ -137,7 +137,7 @@ func (s *Server) serveCar(w http.ResponseWriter, r *http.Request) {
 	ws.Close(websocket.StatusNormalClosure, "") // may wait ~5s for a car that has stopped reading
 }
 
-// readCar reads c until it closes, forwarding a linked car's snapshot and responses to
+// readCar reads c until it closes, forwarding a linked car's responses and samples to
 // its technician. It reads the whole time, because the library notices a peer's close
 // only during a read. It returns the reason to give the technician.
 func (s *Server) readCar(ctx context.Context, c *carConn) string {
@@ -156,8 +156,8 @@ func (s *Server) readCar(ctx context.Context, c *carConn) string {
 				return protocol.ReasonCarDisconnected
 			}
 			return m.Reason
-		case tech != nil && (m.Type == protocol.TypeSnapshot || m.Type == protocol.TypeResponse):
-			if m.Type == protocol.TypeResponse && m.Status >= 400 && m.ID != "" {
+		case tech != nil && m.Type == protocol.TypeResponse:
+			if m.Status >= 400 && m.ID != "" {
 				s.mu.Lock()
 				delete(c.subs, m.ID)
 				s.mu.Unlock()
@@ -166,7 +166,7 @@ func (s *Server) readCar(ctx context.Context, c *carConn) string {
 		case tech != nil && m.Type == protocol.TypeSample:
 			select {
 			case c.samples <- protocol.Message{Type: protocol.TypeSample, ID: m.ID, TS: m.TS, Body: m.Body}:
-			default: // slow technician drops stale samples so control frames never stall
+			default: // slow technician drops newest samples when queue is full so control frames never stall
 			}
 		default: // a waiting car may send only end; bad JSON has no type
 			return protocol.ReasonCarDisconnected
@@ -230,11 +230,9 @@ func (s *Server) serveTech(w http.ResponseWriter, r *http.Request) {
 		send(ws, protocol.Message{Type: protocol.TypeError, Error: fail})
 		return
 	}
-	// joined goes out before snapshot_request, so the snapshot can't overtake it.
 	defer c.stopSamples()
 	send(c.ws, protocol.Message{Type: protocol.TypeStarted, Technician: name})
 	send(ws, protocol.Message{Type: protocol.TypeJoined, VIN: c.vin, Technician: name})
-	send(c.ws, protocol.Message{Type: protocol.TypeSnapshotRequest})
 
 	rctx := ctx
 	if !tech.ExpiresAt.IsZero() {

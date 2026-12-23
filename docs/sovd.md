@@ -67,7 +67,7 @@ flowchart LR
 ## Discovery, entities & hierarchy
 
 ### Version discovery (`/version-info`)
-In ASAM SOVD / ISO 17978-3, clients do **not** hardcode API paths. They start with `GET /version-info` to discover supported SOVD versions and each version's `base_uri` (typically `/v1`). *(In this PoC, paths use a fixed `/sovd/v1` prefix for simplicity.)*
+In ASAM SOVD / ISO 17978-3, clients do **not** hardcode API paths. They start with `GET /version-info` to discover supported SOVD versions and each version's `base_uri` (typically `/v1`; `/sovd/v1` in this PoC).
 
 ### Entity model
 SOVD organizes a vehicle into a navigable tree of **Entities**:
@@ -107,7 +107,7 @@ Every entity exposes a uniform set of sub-resources beneath its discovered base 
 | **Data** (`/data`, `/data/{item}`) | `GET`, `PUT` | Read or write parameters with physical values and units. Supports category filtering (`currentData`, `identData`, `sysInfo`). |
 | **Data Lists** (`/data-lists`) | `GET`, `POST`, `DELETE` | Define reusable groups of data items for efficient multi-parameter reads and cyclic subscriptions. |
 | **Configurations** (`/configurations`) | `GET`, `PUT`, `DELETE` | Read or update coding/variant parameters on an entity. |
-| **Operations** (`/operations/{op}`) | `POST`, `GET`, `DELETE` | Trigger diagnostic routines or actuator self-tests (e.g., fan test) and track execution status. |
+| **Operations** (`/operations/{op}/executions`) | `POST`, `GET`, `DELETE` | Trigger diagnostic routines or actuator self-tests (e.g., fan test) and track execution status. |
 | **Modes** (`/modes`) | `GET`, `PUT` | Manage explicit diagnostic/operational states (the SOVD replacement for UDS `0x10 DiagnosticSessionControl` and security state transitions). |
 | **Locks** (`/locks`) | `POST`, `GET`, `PUT`, `DELETE` | Acquire time-bounded exclusive locks on an entity so a remote backend, workshop tester, and onboard app do not collide. |
 | **Bulk Data** (`/bulk-data`) | `GET`, `POST`, `DELETE` | Transfer large binary payloads—crash dumps, traces, maps, calibration sets—via streaming/multipart rather than inline JSON. |
@@ -120,7 +120,7 @@ Every entity exposes a uniform set of sub-resources beneath its discovered base 
 
 Polling `GET /data/{item}` every `500 ms` over a cellular link wastes bandwidth and round-trips.
 
-In **ASAM SOVD v1.0.0**, streaming works in two steps:
+In **ISO 17978-3** (extending ASAM SOVD), cyclic streaming works in two steps:
 1. The client creates a subscription via `POST .../cyclic-subscriptions` referencing a `data-list` (or data items), a sampling interval, and a lifetime.
 2. The server returns an `event_source` URI, which the client consumes over **Server-Sent Events (`text/event-stream`)**.
 
@@ -156,7 +156,7 @@ sequenceDiagram
   Note over C,S: 3. Cyclic streaming (SSE)
   C->>S: POST /v1/components/engine/cyclic-subscriptions
   S-->>C: 201 Created {id, event_source}
-  C->>S: GET <event_source> (Accept: text/event-stream)
+  C->>S: GET {event_source} (Accept: text/event-stream)
   S-->>C: SSE events (periodic data samples)
   C->>S: DELETE /v1/components/engine/cyclic-subscriptions/{id}
 
@@ -171,13 +171,13 @@ sequenceDiagram
   C->>S: DELETE /v1/components/engine/locks/{lock_id}
 ```
 
-In this read-only PoC (tunneled over the car's outbound mTLS WebSocket), the flow skips locks, modes, and `/version-info`:
+In this read-only PoC (tunneled over the car's outbound mTLS WebSocket), the flow follows the standard read-only SOVD discovery sequence and skips locks and modes:
 
 ```text
-Car connects (mTLS) → hello → session_ready (6-digit code)
-Technician joins    → join  → automatic fault snapshot
+Car connects (mTLS) → code (6-digit code)
+Technician joins    → joined → GET /version-info → GET /sovd/v1/components → GET .../faults
 Live session        → request/response (GET) and subscribe/sample/unsubscribe
-Teardown            → end / not_parked (cancels all active streams)
+Teardown            → end / ended (e.g., owner_ended | not_parked; cancels all active streams)
 ```
 
 ---
@@ -210,10 +210,10 @@ This repository implements a **read-only subset of SOVD** tunneled over the car'
 
 | Concept | Full ASAM SOVD / ISO 17978 | In this PoC |
 |---|---|---|
-| **Version discovery** | `GET /version-info` → dynamic `base_uri` (e.g., `/v1`) | Fixed `/sovd/v1` prefix for simplicity |
+| **Version discovery** | `GET /version-info` → dynamic `base_uri` (e.g., `/v1`) | `GET /version-info` ([sovd.go](../internal/car/sovd.go)) returning `1.0.0` + `base_uri: "/sovd/v1"`; queried automatically by the web app on `joined` |
 | **Entity discovery** | `/areas`, `/components`, `/apps`, `/functions` + `/subareas`, `/subcomponents` | `GET /sovd/v1/components` ([sovd.go](../internal/car/sovd.go)) |
-| **Fault snapshot** | `GET /components/{id}/faults` (status masks, `environment_data`) + `DELETE` | Read-only `GET /sovd/v1/components/{component}/faults` + automatic initial `snapshot` on join |
+| **Fault snapshot** | `GET /components/{id}/faults` (status masks, `environment_data`) + `DELETE` | Read-only `GET /sovd/v1/components/{component}/faults` queried automatically for each discovered component on join |
 | **Data & categories** | `GET`/`PUT /data/{item}`, `currentData`/`identData`/`sysInfo`, `/data-lists`, schemas | Read-only `GET /sovd/v1/components/{component}/data` and `/data/{item}` (OBD-II/UDS signals + inline-4 `live_engine`) |
 | **Streaming** | `POST .../cyclic-subscriptions` → `event_source` over SSE (`text/event-stream`) | Remote tunnel adaptation: `subscribe` / `sample` / `unsubscribe` JSON frames over the outbound mTLS WebSocket ([protocol.go](../internal/protocol/protocol.go)), `≥500 ms`, max 5 streams, non-blocking drop under backpressure |
-| **Writes, modes & locks** | `DELETE /faults`, `POST /operations` (`202 Accepted`), `PUT /configurations`, `/modes`, `/locks`, `/bulk-data`, `/updates` | Not implemented; all non-GET and write paths are blocked at both the session service allowlist ([allowlist.go](../internal/session/allowlist.go)) and the car's `ServeMux` (`403` / `405`) |
+| **Writes, modes & locks** | `DELETE /faults`, `POST /operations` (`202 Accepted`), `PUT /configurations`, `/modes`, `/locks`, `/bulk-data`, `/updates` | Not implemented; all non-GET and write paths are blocked at the session service allowlist ([allowlist.go](../internal/session/allowlist.go), `403`) and the car's `ServeMux` (`405` for disallowed methods, `404` for unknown paths) |
 | **Remote Gateway & `SOVD2UDS`** | Cloud SOVD Remote Gateway + in-car SOVD Server + `SOVD2UDS` with onboard ODX metadata | `cmd/session` acts as the Cloud Remote Gateway; `cmd/car` simulates a single ECU with `EngineSim` ([engine.go](../internal/car/engine.go)) and fixed fixture ([fixture.go](../internal/car/fixture.go)) |

@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   activeStreamCount,
+  COMPONENTS_REQ_ID,
+  DEFAULT_BASE_URI,
+  FAULTS_REQ_PREFIX,
   initialState,
   MAX_STREAMS,
   openSession,
+  parseBaseUri,
   reduce,
   startStream,
   stopStream,
+  VERSION_INFO_REQ_ID,
   type Phase,
   type SessionState,
 } from './session'
-import EngineView, { LIVE_ENGINE_PATH } from './EngineView'
+import EngineView from './EngineView'
 import Sparkline from './Sparkline'
 
 const KNOWN_ITEMS: Record<string, string[]> = {
@@ -28,8 +33,9 @@ const KNOWN_ITEMS: Record<string, string[]> = {
   battery: ['voltage', 'state_of_charge', 'current_draw'],
 }
 
-function streamLabel(path: string): string {
-  const parts = path.replace(/^\/sovd\/v1\/components\//, '').split('/')
+function streamLabel(path: string, baseUri: string): string {
+  const prefix = `${baseUri}/components/`
+  const parts = (path.startsWith(prefix) ? path.slice(prefix.length) : path).split('/')
   return parts.length === 3 ? `${parts[0]} / ${parts[2]}` : path
 }
 
@@ -74,8 +80,30 @@ export default function SessionView({
 
   useEffect(() => {
     let current = true // a late frame after cleanup must not touch the next screen
+    let baseUri = DEFAULT_BASE_URI
     const c = openSession(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/tech`, token, code, (m) => {
-      if (current) setState((s) => reduce(s, m))
+      if (!current) return
+      setState((s) => reduce(s, m))
+      if (m.type === 'joined') {
+        c.send({ type: 'request', id: VERSION_INFO_REQ_ID, method: 'GET', path: '/version-info' })
+      } else if (m.type === 'response' && m.id === VERSION_INFO_REQ_ID) {
+        if (m.status === 200) {
+          baseUri = parseBaseUri(m.body).baseUri ?? baseUri
+        }
+        c.send({ type: 'request', id: COMPONENTS_REQ_ID, method: 'GET', path: `${baseUri}/components` })
+      } else if (m.type === 'response' && m.id === COMPONENTS_REQ_ID && m.status === 200) {
+        const items = (m.body as { items?: { id: string }[] } | undefined)?.items
+        if (Array.isArray(items)) {
+          for (const comp of items) {
+            c.send({
+              type: 'request',
+              id: `${FAULTS_REQ_PREFIX}${comp.id}`,
+              method: 'GET',
+              path: `${baseUri}/components/${comp.id}/faults`,
+            })
+          }
+        }
+      }
     })
     conn.current = c
     return () => {
@@ -84,12 +112,14 @@ export default function SessionView({
     }
   }, [token, code])
 
+  const liveEnginePath = `${state.baseUri}/components/engine/data/live_engine`
+
   function send() {
     const id = component || state.snapshot?.[0]?.id
     if (!id) return
     const trimmed = item.trim()
     if (resource === 'item' && !trimmed) return
-    const base = `/sovd/v1/components/${id}`
+    const base = `${state.baseUri}/components/${id}`
     const path = resource === 'faults' ? `${base}/faults` : resource === 'data' ? `${base}/data` : `${base}/data/${trimmed}`
     const rid = `r${++seq.current}` // counted here, not from state, so two quick sends never share an id
     setState((s) => ({ ...s, exchanges: [...s.exchanges, { id: rid, path }] }))
@@ -100,7 +130,7 @@ export default function SessionView({
     const id = component || state.snapshot?.[0]?.id
     const trimmed = item.trim()
     if (!id || !trimmed || activeStreamCount(state) >= MAX_STREAMS) return
-    const path = `/sovd/v1/components/${id}/data/${trimmed}`
+    const path = `${state.baseUri}/components/${id}/data/${trimmed}`
     if (state.streams.some((st) => !st.error && st.path === path)) return
     const sid = `s${++seq.current}`
     setState((s) => startStream(s, sid, path, intervalMs))
@@ -114,18 +144,18 @@ export default function SessionView({
 
   function watchEngine() {
     if (activeStreamCount(state) >= MAX_STREAMS) return
-    if (state.streams.some((st) => !st.error && st.path === LIVE_ENGINE_PATH)) return
+    if (state.streams.some((st) => !st.error && st.path === liveEnginePath)) return
     const sid = `s${++seq.current}`
-    setState((s) => startStream(s, sid, LIVE_ENGINE_PATH, 500))
-    conn.current?.send({ type: 'subscribe', id: sid, path: LIVE_ENGINE_PATH, interval_ms: 500 })
+    setState((s) => startStream(s, sid, liveEnginePath, 500))
+    conn.current?.send({ type: 'subscribe', id: sid, path: liveEnginePath, interval_ms: 500 })
   }
 
   const activeComp = component || state.snapshot?.[0]?.id || ''
   const trimmedItem = item.trim()
-  const watchPath = activeComp && trimmedItem ? `/sovd/v1/components/${activeComp}/data/${trimmedItem}` : ''
+  const watchPath = activeComp && trimmedItem ? `${state.baseUri}/components/${activeComp}/data/${trimmedItem}` : ''
   const activeCount = activeStreamCount(state)
-  const engineStream = state.streams.find((st) => st.path === LIVE_ENGINE_PATH)
-  const genericStreams = state.streams.filter((st) => st.path !== LIVE_ENGINE_PATH)
+  const engineStream = state.streams.find((st) => st.path === liveEnginePath)
+  const genericStreams = state.streams.filter((st) => st.path !== liveEnginePath)
   const canWatch =
     resource === 'item' &&
     trimmedItem !== '' &&
@@ -143,7 +173,12 @@ export default function SessionView({
             <h1 className="vin">{state.vin ?? 'Joining…'}</h1>
             {state.vin && <span className={`status ${state.phase}`}>{STATUS[state.phase]}</span>}
           </div>
-          {state.technician && <p className="lead">Connected as {state.technician}</p>}
+          {state.technician && (
+            <p className="lead">
+              Connected as {state.technician}
+              {state.sovdVersion && ` · SOVD ${state.sovdVersion}`}
+            </p>
+          )}
         </div>
         {why === undefined && <button type="button" className="secondary" onClick={onAnother}>Leave session</button>}
       </header>
@@ -261,7 +296,7 @@ export default function SessionView({
             {genericStreams.map((st) => (
               <li key={st.id} className="stream-row">
                 <div>
-                  <div className="stream-name mono">{streamLabel(st.path)}</div>
+                  <div className="stream-name mono">{streamLabel(st.path, state.baseUri)}</div>
                   <div className="stream-meta">
                     every {st.intervalMs} ms · {formatTime(st.ts)}
                     {st.error && <span className="tag confirmed" role="status"> {st.error}</span>}
@@ -271,7 +306,7 @@ export default function SessionView({
                   {st.value !== undefined ? String(st.value) : '—'}
                   {st.unit && <span className="stream-unit">{st.unit}</span>}
                 </div>
-                <Sparkline values={st.history} label={`${streamLabel(st.path)} trend`} />
+                <Sparkline values={st.history} label={`${streamLabel(st.path, state.baseUri)} trend`} />
                 {state.phase === 'live' && (
                   <button type="button" className="secondary" onClick={() => unwatch(st.id, Boolean(st.error))}>
                     {st.error ? 'Dismiss' : 'Stop'}

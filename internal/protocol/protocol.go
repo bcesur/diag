@@ -8,12 +8,10 @@ import (
 
 // Message types.
 const (
-	TypeCode            = "code"
-	TypeStarted         = "started"
-	TypeSnapshotRequest = "snapshot_request"
-	TypeSnapshot        = "snapshot"
-	TypeJoin            = "join"
-	TypeJoined          = "joined"
+	TypeCode        = "code"
+	TypeStarted     = "started"
+	TypeJoin        = "join"
+	TypeJoined      = "joined"
 	TypeRequest         = "request"
 	TypeResponse        = "response"
 	TypeSubscribe       = "subscribe"
@@ -56,7 +54,6 @@ type Message struct {
 	TS         string          `json:"ts,omitempty"`
 	Status     int             `json:"status,omitempty"`
 	Body       json.RawMessage `json:"body,omitempty"`
-	Components []Component     `json:"components,omitempty"`
 	Reason     string          `json:"reason,omitempty"`
 	Error      string          `json:"error,omitempty"`
 }

@@ -26,7 +26,6 @@ export interface Message {
   ts?: string
   status?: number
   body?: unknown
-  components?: Component[]
   reason?: string
   error?: string
 }

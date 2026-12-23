@@ -31,6 +31,20 @@ func NewSOVDHandler(f []FixtureComponent, engine *EngineSim) http.Handler {
 		return nil
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /version-info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{
+			"sovd_info": []map[string]any{
+				{
+					"version":  "1.0.0",
+					"base_uri": "/sovd/v1",
+					"vendor_info": map[string]string{
+						"name":    "diag-poc",
+						"version": "0.1.0",
+					},
+				},
+			},
+		})
+	})
 	mux.HandleFunc("GET /sovd/v1/components", func(w http.ResponseWriter, r *http.Request) {
 		items := []map[string]string{}
 		for _, c := range f {
@@ -44,7 +58,8 @@ func NewSOVDHandler(f []FixtureComponent, engine *EngineSim) http.Handler {
 			notFound(w)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": Snapshot([]FixtureComponent{*c})[0].Faults})
+		faults := append([]protocol.Fault{}, c.Faults...)
+		writeJSON(w, 200, map[string]any{"items": faults})
 	})
 	mux.HandleFunc("GET /sovd/v1/components/{component}/data", func(w http.ResponseWriter, r *http.Request) {
 		c := find(r.PathValue("component"))

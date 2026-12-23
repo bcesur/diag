@@ -157,8 +157,6 @@ func RunSession(ctx context.Context, url string, tlsCfg *tls.Config, c *Car, own
 				screen.ShowCode(m.Code, m.ExpiresAt)
 			case protocol.TypeStarted:
 				screen.ShowConnected(m.Technician)
-			case protocol.TypeSnapshotRequest:
-				out = &protocol.Message{Type: protocol.TypeSnapshot, Components: Snapshot(c.Fixture)}
 			case protocol.TypeRequest:
 				resp := Serve(handler, m)
 				out = &resp

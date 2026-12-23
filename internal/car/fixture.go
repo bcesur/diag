@@ -82,13 +82,3 @@ func LiveValue(item DataItem, tick int) any {
 		return item.Value
 	}
 }
-
-// Snapshot returns the components with versions and faults; Faults is never nil.
-func Snapshot(f []FixtureComponent) []protocol.Component {
-	out := make([]protocol.Component, len(f))
-	for i, c := range f {
-		out[i] = c.Component
-		out[i].Faults = append([]protocol.Fault{}, c.Faults...)
-	}
-	return out
-}

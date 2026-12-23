@@ -1,5 +1,7 @@
 # Remote Diagnosis PoC Implementation Plan
 
+> **Historical note:** Implemented in December 2026. Kept as history; the code and README are current.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the README's proof of concept: a technician signs in with Cognito (on Floci), enters the one-time code shown on a simulated parked car, gets a fault snapshot, then sends read-only SOVD requests that one Go session service relays live.

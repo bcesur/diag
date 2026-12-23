@@ -1,9 +1,21 @@
-import type { Component, Message } from './protocol'
+import type { Component, Fault, Message } from './protocol'
 
 export type Phase = 'joining' | 'live' | 'ended' | 'error'
 
 export const MAX_STREAM_HISTORY = 30
 export const MAX_STREAMS = 5
+export const DEFAULT_BASE_URI = '/sovd/v1'
+export const VERSION_INFO_REQ_ID = 'init:version-info'
+export const COMPONENTS_REQ_ID = 'init:components'
+export const FAULTS_REQ_PREFIX = 'init:faults:'
+
+export function parseBaseUri(body: unknown): { baseUri?: string; sovdVersion?: string } {
+  const info = (body as { sovd_info?: { version?: unknown; base_uri?: unknown }[] } | undefined)?.sovd_info?.[0]
+  const baseUri =
+    typeof info?.base_uri === 'string' && info.base_uri.startsWith('/') ? info.base_uri.replace(/\/+$/, '') : undefined
+  const sovdVersion = typeof info?.version === 'string' && info.version ? info.version : undefined
+  return { baseUri, sovdVersion }
+}
 
 export interface Exchange {
   id: string
@@ -27,6 +39,8 @@ export interface SessionState {
   phase: Phase
   vin?: string
   technician?: string
+  sovdVersion?: string
+  baseUri: string
   snapshot?: Component[]
   exchanges: Exchange[]
   streams: Stream[]
@@ -34,7 +48,7 @@ export interface SessionState {
   error?: string
 }
 
-export const initialState: SessionState = { phase: 'joining', exchanges: [], streams: [] }
+export const initialState: SessionState = { phase: 'joining', baseUri: DEFAULT_BASE_URI, exchanges: [], streams: [] }
 
 export function startStream(s: SessionState, id: string, path: string, intervalMs: number): SessionState {
   return { ...s, streams: [...s.streams, { id, path, intervalMs, history: [] }] }
@@ -52,9 +66,32 @@ export function reduce(s: SessionState, m: Message): SessionState {
   switch (m.type) {
     case 'joined':
       return { ...s, phase: 'live', vin: m.vin, technician: m.technician }
-    case 'snapshot':
-      return { ...s, snapshot: m.components }
     case 'response': {
+      if (m.id === VERSION_INFO_REQ_ID && m.status === 200) {
+        const { baseUri, sovdVersion } = parseBaseUri(m.body)
+        return { ...s, baseUri: baseUri ?? s.baseUri, sovdVersion: sovdVersion ?? s.sovdVersion }
+      }
+      if (m.id === COMPONENTS_REQ_ID && m.status === 200) {
+        const items = (m.body as { items?: { id: string; name: string; version: string }[] } | undefined)?.items
+        if (!Array.isArray(items)) return s
+        const existing = new Map((s.snapshot ?? []).map((c) => [c.id, c.faults]))
+        const snapshot: Component[] = items.map((c) => ({
+          id: c.id,
+          name: c.name,
+          version: c.version,
+          faults: existing.get(c.id) ?? [],
+        }))
+        return { ...s, snapshot }
+      }
+      if (m.id?.startsWith(FAULTS_REQ_PREFIX) && m.status === 200) {
+        const compId = m.id.slice(FAULTS_REQ_PREFIX.length)
+        const faults = (m.body as { items?: Fault[] } | undefined)?.items
+        if (!Array.isArray(faults) || !s.snapshot) return s
+        return {
+          ...s,
+          snapshot: s.snapshot.map((c) => (c.id === compId ? { ...c, faults } : c)),
+        }
+      }
       const exchanges = s.exchanges.map((e) =>
         e.id === m.id ? { ...e, status: m.status, body: m.body } : e,
       )

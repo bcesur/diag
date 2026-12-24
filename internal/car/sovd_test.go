@@ -77,6 +77,22 @@ func TestEngineFaults(t *testing.T) {
 	if f["code"] != "P0301" || f["status"] != "confirmed" {
 		t.Fatalf("fault = %v", f)
 	}
+
+	// Dynamic engine faults reflect EngineSim SetMisfire and ClearMisfires.
+	eng := NewEngineSim()
+	h := NewSOVDHandler(DefaultFixture(), eng)
+	if err := eng.SetMisfire(3, true); err != nil {
+		t.Fatal(err)
+	}
+	resp := Serve(h, protocol.Message{ID: "t2", Method: "GET", Path: "/sovd/v1/components/engine/faults"})
+	if !strings.Contains(string(resp.Body), `"P0303"`) {
+		t.Fatalf("after SetMisfire(3, true), body = %s, want P0303", resp.Body)
+	}
+	eng.ClearMisfires()
+	resp = Serve(h, protocol.Message{ID: "t3", Method: "GET", Path: "/sovd/v1/components/engine/faults"})
+	if !strings.Contains(string(resp.Body), `"items":[]`) {
+		t.Fatalf("after ClearMisfires, body = %s, want empty items", resp.Body)
+	}
 }
 
 func TestBatteryVoltage(t *testing.T) {

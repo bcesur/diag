@@ -59,6 +59,7 @@ export function stopStream(s: SessionState, id: string): SessionState {
 }
 
 export function activeStreamCount(s: SessionState): number {
+  if (s.phase === 'ended' || s.phase === 'error') return 0
   return s.streams.filter((st) => !st.error).length
 }
 
@@ -92,15 +93,29 @@ export function reduce(s: SessionState, m: Message): SessionState {
           snapshot: s.snapshot.map((c) => (c.id === compId ? { ...c, faults } : c)),
         }
       }
+      const matched = s.exchanges.find((e) => e.id === m.id)
       const exchanges = s.exchanges.map((e) =>
         e.id === m.id ? { ...e, status: m.status, body: m.body } : e,
       )
+      let snapshot = s.snapshot
+      if (m.status === 200 && matched && snapshot) {
+        const prefix = `${s.baseUri}/components/`
+        const suffix = '/faults'
+        if (matched.path.startsWith(prefix) && matched.path.endsWith(suffix)) {
+          const compId = matched.path.slice(prefix.length, -suffix.length)
+          const faults = (m.body as { items?: Fault[] } | undefined)?.items
+          if (compId && !compId.includes('/') && Array.isArray(faults)) {
+            snapshot = snapshot.map((c) => (c.id === compId ? { ...c, faults } : c))
+          }
+        }
+      }
       const isStreamError = (m.status ?? 0) >= 400 && s.streams.some((st) => st.id === m.id)
-      if (!isStreamError) return { ...s, exchanges }
+      if (!isStreamError) return { ...s, snapshot, exchanges }
       const errBody = m.body as { error?: string } | undefined
       const errMsg = errBody?.error || `Error (${m.status})`
       return {
         ...s,
+        snapshot,
         exchanges,
         streams: s.streams.map((st) => (st.id === m.id ? { ...st, error: errMsg } : st)),
       }
@@ -137,7 +152,13 @@ export function openSession(
 ): { send(m: Message): void; close(): void } {
   const ws = new WebSocket(url)
   let finished = false // ended/error seen, or the caller closed
-  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', token, code }))
+  ws.onopen = () => {
+    if (finished) {
+      ws.close()
+      return
+    }
+    ws.send(JSON.stringify({ type: 'join', token, code }))
+  }
   ws.onmessage = (e) => {
     if (finished) return
     const m: Message = JSON.parse(e.data)
@@ -151,7 +172,7 @@ export function openSession(
     send: (m) => ws.send(JSON.stringify(m)),
     close: () => {
       finished = true
-      ws.close()
+      if (ws.readyState !== 0) ws.close()
     },
   }
 }

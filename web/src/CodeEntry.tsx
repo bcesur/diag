@@ -16,7 +16,7 @@ export default function CodeEntry({ onCode }: { onCode: (code: string) => void }
       </div>
       <label>
         Code from the car screen
-        <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" pattern="\d{6}" className="code-input" required />
+        <input name="code" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" pattern="\d{6}" className="code-input" required />
       </label>
       <button type="submit">Join</button>
     </form>

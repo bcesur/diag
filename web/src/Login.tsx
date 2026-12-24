@@ -32,11 +32,11 @@ export default function Login({ onToken }: { onToken: (token: string) => void })
       {error && <p role="alert">{error}</p>}
       <label>
         Username
-        <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
+        <input name="username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required />
       </label>
       <label>
         Password
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+        <input name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
       </label>
       <button type="submit">Sign in</button>
     </form>

@@ -57,11 +57,16 @@ test('SOVD discovery sequence populates components and faults', () => {
   expect(s.snapshot?.[1].faults).toEqual([])
 })
 
-test('response fills its exchange', () => {
+test('response fills its exchange and refreshes snapshot on manual faults GET', () => {
   const path = '/sovd/v1/components/engine/faults'
-  const s1: SessionState = { ...initialState, exchanges: [{ id: 'r1', path }] }
+  const s1: SessionState = {
+    ...initialState,
+    snapshot: [{ id: 'engine', name: 'Engine', version: '4.2.1', faults: [{ code: 'P0301', description: 'Misfire', status: 'confirmed' }] }],
+    exchanges: [{ id: 'r1', path }],
+  }
   const s2 = reduce(s1, { type: 'response', id: 'r1', status: 200, body: { items: [] } })
   expect(s2.exchanges[0].status).toBe(200)
+  expect(s2.snapshot?.[0].faults).toEqual([])
   expect(s1.exchanges[0].status).toBeUndefined()
 })
 
@@ -163,9 +168,10 @@ test('non-numeric sample updates value and ts without growing numeric history', 
   expect(s.streams[0].history).toEqual([])
 })
 
-test('stopStream removes the stream and error response excludes stream from active count', () => {
+test('stopStream removes the stream and error/ended excludes stream from active count', () => {
   let s = startStream(initialState, 's1', '/sovd/v1/components/battery/data/nope', 1000)
   expect(activeStreamCount(s)).toBe(1)
+  expect(activeStreamCount(reduce(s, { type: 'ended', reason: 'not_parked' }))).toBe(0)
   s = reduce(s, { type: 'response', id: 's1', status: 404, body: { error: 'not found' } })
   expect(s.streams[0].error).toBe('not found')
   expect(activeStreamCount(s)).toBe(0)

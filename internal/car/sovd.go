@@ -59,6 +59,9 @@ func NewSOVDHandler(f []FixtureComponent, engine *EngineSim) http.Handler {
 			return
 		}
 		faults := append([]protocol.Fault{}, c.Faults...)
+		if engine != nil && c.ID == "engine" {
+			faults = engine.Faults()
+		}
 		writeJSON(w, 200, map[string]any{"items": faults})
 	})
 	mux.HandleFunc("GET /sovd/v1/components/{component}/data", func(w http.ResponseWriter, r *http.Request) {

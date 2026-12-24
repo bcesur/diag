@@ -6,6 +6,7 @@ export interface CylinderState {
   id: number
   misfires: number
   misfiring: boolean
+  faulty?: boolean
 }
 
 export interface EngineSnapshot {
@@ -32,10 +33,10 @@ function formatTime(ts?: string): string {
 }
 
 const DEFAULT_CYLINDERS: CylinderState[] = [
-  { id: 1, misfires: 0, misfiring: false },
-  { id: 2, misfires: 0, misfiring: false },
-  { id: 3, misfires: 0, misfiring: false },
-  { id: 4, misfires: 0, misfiring: false },
+  { id: 1, misfires: 0, misfiring: false, faulty: false },
+  { id: 2, misfires: 0, misfiring: false, faulty: false },
+  { id: 3, misfires: 0, misfiring: false, faulty: false },
+  { id: 4, misfires: 0, misfiring: false, faulty: false },
 ]
 
 export default function EngineView({
@@ -102,12 +103,13 @@ export default function EngineView({
           {cylinders.map((c, idx) => {
             const x = 24 + idx * 120
             const isFiring = activeCyl === c.id
+            const isFaulty = Boolean(c.faulty)
             const stateClass = c.misfiring
               ? 'cyl-misfire'
-              : c.misfires > 0
+              : isFaulty
                 ? 'cyl-intermittent'
                 : 'cyl-ok'
-            const badge = c.misfiring ? 'MISFIRE' : c.misfires > 0 ? 'INTERMITTENT' : snap ? 'OK' : 'IDLE'
+            const badge = c.misfiring ? 'MISFIRE' : isFaulty ? 'INTERMITTENT' : snap ? 'OK' : 'IDLE'
             // Piston stroke offset by firing phase (1&4 paired, 2&3 paired), kept clear of the count label
             const pistonY = (idx === 0 || idx === 3) === (activeCyl === 1 || activeCyl === 4) ? 88 : 104
 

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	"github.com/bcesur/diag/internal/protocol"
 )
 
 // firingOrder is the standard inline-4 firing sequence.
@@ -16,6 +18,7 @@ type CylinderState struct {
 	ID        int  `json:"id"`
 	Misfires  int  `json:"misfires"`
 	Misfiring bool `json:"misfiring"`
+	Faulty    bool `json:"faulty"`
 }
 
 type EngineSnapshot struct {
@@ -30,16 +33,20 @@ type EngineSnapshot struct {
 
 // EngineSim simulates an inline-4 engine with toggleable per-cylinder intermittent misfires.
 type EngineSim struct {
-	mu       sync.Mutex
-	faults   [4]bool
-	misfires [4]int
-	tick     int
-	last     EngineSnapshot
+	mu        sync.Mutex
+	faults    [4]bool
+	confirmed [4]bool
+	misfires  [4]int
+	tick      int
+	last      EngineSnapshot
 }
 
-// NewEngineSim creates an inline-4 simulator with Cylinder 1 misfire enabled (matching P0301).
+// NewEngineSim creates an inline-4 simulator with Cylinder 1 misfire enabled and confirmed (matching P0301).
 func NewEngineSim() *EngineSim {
-	e := &EngineSim{faults: [4]bool{true, false, false, false}}
+	e := &EngineSim{
+		faults:    [4]bool{true, false, false, false},
+		confirmed: [4]bool{true, false, false, false},
+	}
 	e.last = e.compute(0, false)
 	return e
 }
@@ -51,6 +58,10 @@ func (e *EngineSim) SetMisfire(cyl int, on bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.faults[cyl-1] = on
+	e.last.Cylinders[cyl-1].Faulty = on
+	if !on {
+		e.last.Cylinders[cyl-1].Misfiring = false
+	}
 	return nil
 }
 
@@ -58,6 +69,34 @@ func (e *EngineSim) ClearMisfires() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.faults = [4]bool{}
+	e.confirmed = [4]bool{}
+	e.misfires = [4]int{}
+	e.last = e.compute(e.tick, false)
+}
+
+// Faults returns active and latched misfire DTCs (P0301–P0304): confirmed once a
+// misfire has latched, or pending when newly enabled before its first misfire tick.
+func (e *EngineSim) Faults() []protocol.Fault {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := []protocol.Fault{}
+	for i := 0; i < 4; i++ {
+		var status string
+		switch {
+		case e.confirmed[i]:
+			status = "confirmed"
+		case e.faults[i]:
+			status = "pending"
+		default:
+			continue
+		}
+		out = append(out, protocol.Fault{
+			Code:        fmt.Sprintf("P030%d", i+1),
+			Description: fmt.Sprintf("Cylinder %d misfire detected", i+1),
+			Status:      status,
+		})
+	}
+	return out
 }
 
 func (e *EngineSim) FaultyCylinders() []int {
@@ -97,9 +136,10 @@ func (e *EngineSim) compute(tick int, advance bool) EngineSnapshot {
 		if advance && e.faults[i] && burstPattern[(tick+i*3)%len(burstPattern)] {
 			mis = true
 			e.misfires[i]++
+			e.confirmed[i] = true
 			misfiringNow++
 		}
-		cyls[i] = CylinderState{ID: i + 1, Misfires: e.misfires[i], Misfiring: mis}
+		cyls[i] = CylinderState{ID: i + 1, Misfires: e.misfires[i], Misfiring: mis, Faulty: e.faults[i]}
 	}
 
 	wave := math.Sin(float64(tick) * 0.6)

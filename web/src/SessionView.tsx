@@ -122,7 +122,7 @@ export default function SessionView({
     const base = `${state.baseUri}/components/${id}`
     const path = resource === 'faults' ? `${base}/faults` : resource === 'data' ? `${base}/data` : `${base}/data/${trimmed}`
     const rid = `r${++seq.current}` // counted here, not from state, so two quick sends never share an id
-    setState((s) => ({ ...s, exchanges: [...s.exchanges, { id: rid, path }] }))
+    setState((s) => ({ ...s, exchanges: [{ id: rid, path }, ...s.exchanges] }))
     conn.current?.send({ type: 'request', id: rid, method: 'GET', path })
   }
 
@@ -155,6 +155,7 @@ export default function SessionView({
   const watchPath = activeComp && trimmedItem ? `${state.baseUri}/components/${activeComp}/data/${trimmedItem}` : ''
   const activeCount = activeStreamCount(state)
   const engineStream = state.streams.find((st) => st.path === liveEnginePath)
+  const hasActiveEngine = Boolean(engineStream && !engineStream.error)
   const genericStreams = state.streams.filter((st) => st.path !== liveEnginePath)
   const canWatch =
     resource === 'item' &&
@@ -170,8 +171,10 @@ export default function SessionView({
       <header className="session-head">
         <div>
           <div className="title-row">
-            <h1 className="vin">{state.vin ?? 'Joining…'}</h1>
-            {state.vin && <span className={`status ${state.phase}`}>{STATUS[state.phase]}</span>}
+            <h1 className="vin">{state.vin ?? (state.phase === 'error' ? 'Unable to join' : 'Joining…')}</h1>
+            {(state.vin || state.phase === 'error') && (
+              <span className={`status ${state.phase}`}>{STATUS[state.phase]}</span>
+            )}
           </div>
           {state.technician && (
             <p className="lead">
@@ -237,13 +240,20 @@ export default function SessionView({
           <h2>Live request</h2>
           <label>
             Component
-            <select value={component || state.snapshot[0]?.id} onChange={(e) => setComponent(e.target.value)}>
+            <select
+              name="component"
+              value={component || state.snapshot[0]?.id}
+              onChange={(e) => {
+                setComponent(e.target.value)
+                setItem('')
+              }}
+            >
               {state.snapshot.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </label>
           <label>
             Resource
-            <select value={resource} onChange={(e) => setResource(e.target.value)}>
+            <select name="resource" value={resource} onChange={(e) => setResource(e.target.value)}>
               <option value="faults">Faults</option>
               <option value="data">Data list</option>
               <option value="item">Data item</option>
@@ -254,6 +264,7 @@ export default function SessionView({
               <label>
                 Item id
                 <input
+                  name="item"
                   value={item}
                   onChange={(e) => setItem(e.target.value)}
                   list="known-items"
@@ -268,7 +279,7 @@ export default function SessionView({
               </label>
               <label>
                 Interval
-                <select value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))}>
+                <select name="interval" value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))}>
                   <option value={500}>500 ms</option>
                   <option value={1000}>1000 ms</option>
                   <option value={2000}>2000 ms</option>
@@ -290,7 +301,11 @@ export default function SessionView({
         <section className="card">
           <div className="streams-head">
             <h2>Live streams</h2>
-            <span className="stream-meta">{activeCount} / {MAX_STREAMS} active</span>
+            <span className="stream-meta">
+              {state.phase === 'live'
+                ? `${activeCount} / ${MAX_STREAMS} active${hasActiveEngine ? ' (incl. engine)' : ''}`
+                : 'Stopped'}
+            </span>
           </div>
           <ul className="streams">
             {genericStreams.map((st) => (
@@ -298,8 +313,16 @@ export default function SessionView({
                 <div>
                   <div className="stream-name mono">{streamLabel(st.path, state.baseUri)}</div>
                   <div className="stream-meta">
-                    every {st.intervalMs} ms · {formatTime(st.ts)}
-                    {st.error && <span className="tag confirmed" role="status"> {st.error}</span>}
+                    every {st.intervalMs} ms
+                    {!st.error && ` · ${formatTime(st.ts)}`}
+                    {st.error && (
+                      <>
+                        {' · '}
+                        <span className="tag confirmed" role="status">
+                          {st.error}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="stream-val">
@@ -320,7 +343,7 @@ export default function SessionView({
       {state.exchanges.length > 0 && (
         <section className="card">
           <h2>Exchanges</h2>
-          <ol className="exchanges">
+          <ol reversed className="exchanges">
             {state.exchanges.map((e) => (
               <li key={e.id}>
                 <div className="exchange-line">

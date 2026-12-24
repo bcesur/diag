@@ -103,3 +103,50 @@ func TestEngineSimMultiCylinder(t *testing.T) {
 		t.Fatalf("expected cyl 2 and 4 misfires == 0, got %+v", last.Cylinders)
 	}
 }
+
+func TestEngineSimClearResetsCountsFaultyFlagAndDTCs(t *testing.T) {
+	e := NewEngineSim()
+	// Advance until cylinder 1 accumulates misfires.
+	for i := 0; i < 10; i++ {
+		e.Step()
+	}
+	if e.Current().Cylinders[0].Misfires == 0 || !e.Current().Cylinders[0].Faulty {
+		t.Fatalf("before off/clear: cyl 1 = %+v, want misfires > 0 and faulty=true", e.Current().Cylinders[0])
+	}
+
+	// Turning cylinder 1 off clears Faulty immediately while keeping historical count and latched P0301.
+	if err := e.SetMisfire(1, false); err != nil {
+		t.Fatal(err)
+	}
+	if e.Current().Cylinders[0].Faulty || e.Current().Cylinders[0].Misfires == 0 {
+		t.Fatalf("after misfire 1 off: cyl 1 = %+v, want faulty=false and misfires > 0", e.Current().Cylinders[0])
+	}
+	if faults := e.Faults(); len(faults) != 1 || faults[0].Code != "P0301" || faults[0].Status != "confirmed" {
+		t.Fatalf("after misfire 1 off: faults = %+v, want latched P0301 confirmed", faults)
+	}
+
+	// Enabling cylinder 3 starts as pending until its first misfire tick confirms P0303.
+	if err := e.SetMisfire(3, true); err != nil {
+		t.Fatal(err)
+	}
+	if faults := e.Faults(); len(faults) != 2 || faults[1].Code != "P0303" || faults[1].Status != "pending" {
+		t.Fatalf("before cyl 3 misfires: faults = %+v, want P0303 pending", faults)
+	}
+	for e.Current().Cylinders[2].Misfires == 0 {
+		e.Step()
+	}
+	if faults := e.Faults(); len(faults) != 2 || faults[1].Code != "P0303" || faults[1].Status != "confirmed" {
+		t.Fatalf("after cyl 3 misfires: faults = %+v, want P0303 confirmed", faults)
+	}
+
+	// ClearMisfires resets faulty flags, counters, and all engine DTCs.
+	e.ClearMisfires()
+	for _, c := range e.Current().Cylinders {
+		if c.Faulty || c.Misfiring || c.Misfires != 0 {
+			t.Fatalf("after ClearMisfires: cyl %d = %+v, want clean 0", c.ID, c)
+		}
+	}
+	if faults := e.Faults(); len(faults) != 0 {
+		t.Fatalf("after ClearMisfires: faults = %+v, want empty", faults)
+	}
+}

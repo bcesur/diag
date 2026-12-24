@@ -1,6 +1,6 @@
-# Inside a Real Car: ECUs, Buses, DoIP/UDS & Why It Matters to This PoC
+# Inside a Real Coil Raiden: ECUs, Buses, DoIP/UDS & Why It Matters to This PoC
 
-In our proof of concept, `cmd/car` is a single Go process simulating an engine, brakes, and battery. In a real production vehicle, those are separate computers wired across multiple internal networks. This guide explains **which ECU the cloud actually talks to**, **how the ECUs talk to each other**, and **how those physical realities shaped this PoC**.
+In our proof of concept, `cmd/car` is a single Go process simulating a **Coil Raiden**'s powertrain, brakes, and battery. In a real production **Coil Raiden**, those are separate computers wired across multiple internal networks. This guide explains **which ECU the Coil cloud actually talks to**, **how the ECUs talk to each other**, and **how those physical realities shaped this PoC**.
 
 - [Which ECU are we actually talking to?](#which-ecu-are-we-actually-talking-to)
 - [How ECUs talk inside the car](#how-ecus-talk-inside-the-car)
@@ -16,15 +16,15 @@ In our proof of concept, `cmd/car` is a single Go process simulating an engine, 
 
 In a real vehicle, there is a strict boundary between the cellular modem and safety-critical control units:
 
-1. **TCU (Telematics Control Unit / Connectivity Module):** Holds the eSIM/5G modem, the vehicle's hardware-backed mTLS certificate (HSM), and opens the outbound TLS 1.3 tunnel to the carmaker's cloud.
+1. **TCU (Telematics Control Unit / Connectivity Module):** Holds the eSIM/5G modem, the Raiden's hardware-backed mTLS certificate (HSM), and opens the outbound TLS 1.3 tunnel to **Coil's cloud**.
 2. **Central Gateway (CGW) or Central HPC (High-Performance Computer):** Sits directly behind the TCU (or is combined with it in newer Software-Defined Vehicles). It acts as the **diagnostic firewall**, runs the **SOVD Server + `SOVD2UDS` adapter**, checks vehicle safety preconditions (gear = Park, 12 V battery OK), and routes requests onto the internal vehicle buses.
 3. **Domain / Classic ECUs:** Engine Control Unit (ECM), Brakes/ABS, Battery Management System (BMS), Body Control Module (BCM). None of them have internet access—they only speak internal automotive protocols (**UDS over CAN-FD or DoIP**).
 
 ```mermaid
 flowchart LR
-  cloud["<b>Carmaker Cloud</b><br/>Session Service / SOVD Gateway"]
+  cloud["<b>Coil Cloud</b><br/>Session Service / SOVD Gateway"]
 
-  subgraph CAR["Inside a Real Vehicle"]
+  subgraph CAR["Inside a Real Coil Raiden"]
     tcu["<b>TCU (Telematics)</b><br/>5G / LTE modem + HSM<br/>Outbound mTLS tunnel"]
     cgw["<b>Central Gateway / HPC</b><br/>SOVD Server + SOVD2UDS<br/>Diagnostic Firewall + ODX"]
 
@@ -76,8 +76,8 @@ Here is what happens when a technician requests `GET /sovd/v1/components/engine/
 sequenceDiagram
   autonumber
   participant Tech as Technician Browser
-  participant Cloud as Session Service
-  participant GW as Car TCU + Central Gateway (SOVD2UDS)
+  participant Cloud as Coil Session Service
+  participant GW as Raiden TCU + Central Gateway (SOVD2UDS)
   participant ECM as Engine ECU (Classic UDS)
 
   Tech->>Cloud: GET /sovd/v1/components/engine/data/coolant_temp
@@ -90,8 +90,8 @@ sequenceDiagram
   Cloud-->>Tech: Relay JSON response
 ```
 
-- **In a real car:** Steps 3–6 happen inside the Central Gateway's **`SOVD2UDS` adapter** using onboard ODX metadata, translating human-readable SOVD JSON into raw hex UDS frames on CAN-FD or DoIP.
-- **In our PoC:** `cmd/car` collapses the TCU, Central Gateway, and all three ECUs (`engine`, `brakes`, `battery`) into one Go process backed by `EngineSim` ([internal/car/engine.go](../internal/car/engine.go)) and `DefaultFixture()` ([internal/car/fixture.go](../internal/car/fixture.go)).
+- **In a real Coil Raiden:** Steps 3–6 happen inside the Central Gateway's **`SOVD2UDS` adapter** using onboard ODX metadata, translating human-readable SOVD JSON into raw hex UDS frames on CAN-FD or DoIP.
+- **In our PoC:** `cmd/car` collapses the Raiden's TCU, Central Gateway, and all three ECUs (`engine`, `brakes`, `battery`) into one Go process backed by `EngineSim` ([internal/car/engine.go](../internal/car/engine.go)) and `DefaultFixture()` ([internal/car/fixture.go](../internal/car/fixture.go)).
 
 ---
 

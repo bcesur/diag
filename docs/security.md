@@ -1,14 +1,14 @@
 # Security Architecture: Cognito, OAuth 2.0 / OIDC, JWT & mTLS
 
-A practical guide to how authentication, authorization, and transport encryption work across every hop in this remote diagnosis proof of concept—and how they evolve for production.
+A practical guide to how authentication, authorization, and transport encryption work across every hop in the **Coil Raiden** remote diagnosis proof of concept—and how they evolve for production at **Coil**.
 
 - [Trust boundaries at a glance](#trust-boundaries-at-a-glance)
 - [Cognito, OAuth 2.0, OIDC & JWTs](#cognito-oauth-20-oidc--jwts)
 - [How the Session Service verifies JWTs](#how-the-session-service-verifies-jwts)
-- [mTLS (Mutual TLS 1.3) for the car](#mtls-mutual-tls-13-for-the-car)
+- [mTLS (Mutual TLS 1.3) for the Raiden](#mtls-mutual-tls-13-for-the-raiden)
 - [How messages are encrypted with mTLS](#how-messages-are-encrypted-with-mtls)
 - [Defense in depth (beyond transport)](#defense-in-depth-beyond-transport)
-- [Car manufacturer (OEM) security perspective](#car-manufacturer-oem-security-perspective)
+- [Coil (manufacturer) security perspective](#coil-manufacturer-security-perspective)
 - [PoC vs. Production security](#poc-vs-production-security)
 
 ---
@@ -21,8 +21,8 @@ The browser never connects directly to the car, and the car never accepts inboun
 flowchart LR
   tech["<b>Technician Browser</b><br/>Web app"]
   cog["<b>Amazon Cognito</b><br/>(Floci locally)<br/>OAuth 2.0 / OIDC IdP"]
-  svc["<b>Session Service</b><br/>:8444 /tech · :8443 /car<br/>TLS terminates here"]
-  car["<b>Car ECU</b><br/>Outbound only<br/>Client cert = VIN"]
+  svc["<b>Coil Session Service</b><br/>:8444 /tech · :8443 /car<br/>TLS terminates here"]
+  car["<b>Coil Raiden ECU</b><br/>Outbound only<br/>Client cert = VIN"]
 
   tech -->|"1. Sign in"| cog
   cog -->|"2. Signed JWT (ID Token)"| tech
@@ -90,16 +90,16 @@ Every `join` message must pass all of these checks in `Verifier.Verify`:
 
 ---
 
-## mTLS (Mutual TLS 1.3) for the car
+## mTLS (Mutual TLS 1.3) for the Raiden
 
 In normal HTTPS (one-way TLS), only the **server** proves its identity with a certificate; the client is anonymous at the TLS layer.
 
 In **mTLS (Mutual TLS)**, **both sides** present X.509 certificates signed by a mutually trusted Certificate Authority (CA) and cryptographically prove they hold the matching private key:
 
 - **Server (`cmd/session`, port `:8443`):** Configured with `MinVersion: tls.VersionTLS13`, `ClientAuth: tls.RequireAndVerifyClientCert`, and `ClientCAs` loaded from `certs/ca.pem` ([cmd/session/main.go](../cmd/session/main.go)).
-- **Car (`cmd/car`):** Presents its own certificate (`certs/car-<VIN>.pem` + `certs/car-<VIN>-key.pem`) and verifies the Session Service's certificate against `certs/ca.pem` ([cmd/car/main.go](../cmd/car/main.go)).
-- **Cryptographic VIN binding:** `cmd/devcerts` issues ECDSA P-256 certificates ([internal/devpki/devpki.go](../internal/devpki/devpki.go)) where the car's certificate has `ExtKeyUsageClientAuth` and its **VIN in the Common Name (`CN`)**. The Session Service reads the VIN directly from `r.TLS.PeerCertificates[0].Subject.CommonName`—never from an unverified JSON field—so a car cannot impersonate another VIN.
-- **No certificate, no connection:** Any client connecting to `:8443/car` without a valid certificate signed by the carmaker CA is rejected during the TLS handshake before any HTTP or WebSocket handler runs.
+- **Raiden (`cmd/car`):** Presents its own certificate (`certs/car-<VIN>.pem` + `certs/car-<VIN>-key.pem`) and verifies the Session Service's certificate against `certs/ca.pem` ([cmd/car/main.go](../cmd/car/main.go)).
+- **Cryptographic VIN binding:** `cmd/devcerts` issues ECDSA P-256 certificates ([internal/devpki/devpki.go](../internal/devpki/devpki.go)) where the Raiden's certificate has `ExtKeyUsageClientAuth` and its **VIN in the Common Name (`CN`)**. The Session Service reads the VIN directly from `r.TLS.PeerCertificates[0].Subject.CommonName`—never from an unverified JSON field—so a car cannot impersonate another VIN.
+- **No certificate, no connection:** Any client connecting to `:8443/car` without a valid certificate signed by Coil's CA is rejected during the TLS handshake before any HTTP or WebSocket handler runs.
 
 ---
 
@@ -110,8 +110,8 @@ A common misconception is that mTLS encrypts messages using the certificates' pu
 ```mermaid
 sequenceDiagram
   autonumber
-  participant Car as Car ECU (car-{VIN}.pem + car-{VIN}-key.pem)
-  participant Svc as Session Service (server.pem + server-key.pem)
+  participant Car as Coil Raiden ECU (car-{VIN}.pem + car-{VIN}-key.pem)
+  participant Svc as Coil Session Service (server.pem + server-key.pem)
 
   Note over Car,Svc: Phase 1 — Ephemeral Key Exchange (ECDHE / Hybrid PQ)
   Car->>Svc: ClientHello (TLS 1.3, cipher suites, ephemeral public key share)
@@ -155,9 +155,9 @@ Transport encryption and authentication are only the outer shell. The PoC enforc
 
 ---
 
-## Car manufacturer (OEM) security perspective
+## Coil (manufacturer) security perspective
 
-Software engineers focus on TLS, JWTs, and API allowlists. When an **automotive OEM** (cybersecurity architect, CSMS manager, or homologation team) reviews remote diagnostics, they evaluate five additional dimensions:
+Software engineers focus on TLS, JWTs, and API allowlists. When **Coil**'s automotive cybersecurity architects, CSMS managers, and homologation teams review remote diagnostics for the **Raiden**, they evaluate five additional dimensions:
 
 ### 1. Regulatory & legal compliance
 - **UN ECE R155 (CSMS):** Mandatory for type-approval of new vehicles in the EU, UK, and Japan; South Korea has its own law based on it. Remote diagnostic backends, cellular links, and diagnostic interfaces are explicitly listed threat vectors (Annex 5). The OEM must maintain a continuous **TARA (Threat Analysis and Risk Assessment)**, vulnerability monitoring, and incident response across the car's lifetime.
@@ -189,7 +189,7 @@ An OEM's primary concern is preventing one leaked secret or breached backend fro
 
 ## PoC vs. Production security
 
-What a production OEM deployment adds on top of this PoC:
+What a production **Coil** deployment adds on top of this PoC:
 
 - **Local dev transport vs. production TLS:** In the local PoC dev setup, the browser talks plain `ws://` to the Vite dev server (which proxies to `wss://localhost:8444/tech` with certificate verification disabled) and sends the test password to local Floci over plain `http://localhost:4566`. That stays on localhost for development only—never expose the Vite dev server on a network; production serves the web app over HTTPS/WSS with trusted CA certificates end-to-end.
 - **Hardware-backed keys:** In the PoC, `certs/car-<VIN>-key.pem` sits on disk (`0600`). In a real vehicle, the private key is generated inside a **TPM / HSM / Secure Element** and can never be exported.

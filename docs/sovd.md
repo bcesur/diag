@@ -1,6 +1,6 @@
 # SOVD (Service-Oriented Vehicle Diagnostics)
 
-A practical guide to **ASAM SOVD / ISO 17978**—why modern vehicles are moving to it, how its entity and resource model works, how it compares to classic UDS/DoIP, and how this proof of concept maps onto the standard.
+A practical guide to **ASAM SOVD / ISO 17978**—why **Coil** is moving the **Raiden** platform to it, how its entity and resource model works, how it compares to classic UDS/DoIP, and how this proof of concept maps onto the standard.
 
 - [What is SOVD?](#what-is-sovd)
 - [Why SOVD instead of UDS over the internet?](#why-sovd-instead-of-uds-over-the-internet)
@@ -46,13 +46,13 @@ Classic automotive diagnostics use **UDS** (Unified Diagnostic Services, ISO 142
 
 ## How SOVD fits into a vehicle & cloud
 
-In production remote diagnostics, a **Cloud SOVD Remote Gateway / Proxy** sits between technicians and the fleet—handling vehicle wake-up (SMS/push), VIN-to-tunnel routing, token brokering, and offline queueing. Inside the vehicle, one internet-connected gateway (telematics unit or central HPC) runs the **SOVD Server** and bridges legacy ECUs via `SOVD2UDS`:
+In production remote diagnostics, a **Cloud SOVD Remote Gateway / Proxy** in the **Coil** cloud sits between technicians and the **Raiden** fleet—handling vehicle wake-up (SMS/push), VIN-to-tunnel routing, token brokering, and offline queueing. Inside the Raiden, one internet-connected gateway (telematics unit or central HPC) runs the **SOVD Server** and bridges legacy ECUs via `SOVD2UDS`:
 
 ```mermaid
 flowchart LR
   tech["<b>Technician</b><br/>browser / cloud client"]
-  proxy["<b>Cloud SOVD Remote Gateway</b><br/>auth, VIN routing, wake-up<br/>(cmd/session in this PoC)"]
-  gw["<b>Telematics / Central HPC</b><br/>In-vehicle SOVD Server<br/>+ SOVD2UDS Adapter"]
+  proxy["<b>Coil Cloud SOVD Gateway</b><br/>auth, VIN routing, wake-up<br/>(cmd/session in this PoC)"]
+  gw["<b>Raiden Telematics / Central HPC</b><br/>In-vehicle SOVD Server<br/>+ SOVD2UDS Adapter"]
   hpc["<b>HPC Apps</b><br/>ADAS, Infotainment<br/>(native SOVD)"]
   ecu["<b>Classic ECUs</b><br/>Engine, Brakes, BMS<br/>(UDS / DoIP / CAN)"]
 
@@ -141,7 +141,7 @@ Unlike classic UDS—which requires a stateful wire handshake (`0x10` session �
 sequenceDiagram
   autonumber
   participant C as SOVD Client
-  participant S as SOVD Server (Vehicle)
+  participant S as SOVD Server (Coil Raiden)
 
   Note over C,S: 1. Discovery & Auth (Bearer JWT on requests)
   C->>S: GET /version-info
@@ -216,4 +216,4 @@ This repository implements a **read-only subset of SOVD** tunneled over the car'
 | **Data & categories** | `GET`/`PUT /data/{item}`, `currentData`/`identData`/`sysInfo`, `/data-lists`, schemas | Read-only `GET /sovd/v1/components/{component}/data` and `/data/{item}` (OBD-II/UDS signals + inline-4 `live_engine`) |
 | **Streaming** | `POST .../cyclic-subscriptions` → `event_source` over SSE (`text/event-stream`) | Remote tunnel adaptation: `subscribe` / `sample` / `unsubscribe` JSON frames over the outbound mTLS WebSocket ([protocol.go](../internal/protocol/protocol.go)), `≥500 ms`, max 5 streams, non-blocking drop under backpressure |
 | **Writes, modes & locks** | `DELETE /faults`, `POST /operations` (`202 Accepted`), `PUT /configurations`, `/modes`, `/locks`, `/bulk-data`, `/updates` | Not implemented; all non-GET and write paths are blocked at the session service allowlist ([allowlist.go](../internal/session/allowlist.go), `403`) and the car's `ServeMux` (`405` for disallowed methods, `404` for unknown paths) |
-| **Remote Gateway & `SOVD2UDS`** | Cloud SOVD Remote Gateway + in-car SOVD Server + `SOVD2UDS` with onboard ODX metadata | `cmd/session` acts as the Cloud Remote Gateway; `cmd/car` simulates a single ECU with `EngineSim` ([engine.go](../internal/car/engine.go)) and fixed fixture ([fixture.go](../internal/car/fixture.go)) |
+| **Remote Gateway & `SOVD2UDS`** | Coil Cloud SOVD Remote Gateway + in-car SOVD Server + `SOVD2UDS` with onboard ODX metadata | `cmd/session` acts as the Coil Cloud Remote Gateway; `cmd/car` simulates a **Coil Raiden** ECU with `EngineSim` ([engine.go](../internal/car/engine.go)) and fixed fixture ([fixture.go](../internal/car/fixture.go)) |

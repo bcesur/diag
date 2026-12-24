@@ -1,8 +1,8 @@
-# Remote diagnosis architecture
+# Coil Raiden — Remote diagnosis architecture
 
-A proof of concept for live remote diagnosis: the owner starts a session in the parked car, the technician joins with a one-time code, and a session service relays read-only SOVD requests and live telemetry streams between the technician's browser and the car. Every session opens with a fault snapshot.
+A proof of concept for live remote diagnosis on a **Coil Raiden**: the owner starts a session in the parked Raiden, the technician joins with a one-time code, and a session service in the Coil cloud relays read-only SOVD requests and live telemetry streams between the technician's browser and the car. Every session opens with a fault snapshot.
 
-> Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core. The architecture, with hand-drawn diagrams, is also in [remote-diagnosis-architecture.html](remote-diagnosis-architecture.html). For deep dives, see [docs/sovd.md](docs/sovd.md) (ASAM SOVD / ISO 17978), [docs/security.md](docs/security.md) (Cognito, OAuth 2.0 / OIDC, JWT, mTLS & OEM perspective), and [docs/vehicle-architecture.md](docs/vehicle-architecture.md) (inside a real car: TCU, Central Gateway, DoIP & UDS).
+> Draft for discussion. Proof of concept with one internet-connected ECU and no IoT Core. For deep dives, see [docs/sovd.md](docs/sovd.md) (ASAM SOVD / ISO 17978), [docs/security.md](docs/security.md) (Cognito, OAuth 2.0 / OIDC, JWT, mTLS & Coil OEM perspective), and [docs/vehicle-architecture.md](docs/vehicle-architecture.md) (inside a real Coil Raiden: TCU, Central Gateway, DoIP & UDS).
 
 - [Overview](#overview)
 - [Seven decisions shape the design](#seven-decisions-shape-the-design)
@@ -21,13 +21,13 @@ flowchart LR
   subgraph WS[Workshop]
     tech["<b>Technician</b><br/>web app"]
   end
-  subgraph CLOUD["Carmaker cloud (AWS)"]
-    cognito["<b>Cognito</b><br/>company SSO, MFA"]
+  subgraph CLOUD["Coil cloud (AWS)"]
+    cognito["<b>Cognito</b><br/>Coil SSO, MFA"]
     svc["<b>Session service</b><br/>issues one-time codes<br/>links the two connections<br/>relays SOVD requests and logs them<br/><i>codes and sessions held in memory in the PoC</i>"]
   end
-  subgraph CAR[Car]
-    screen["<b>Car screen</b><br/>owner: start, code, end"]
-    ecu["<b>Car ECU</b><br/>internet connected<br/>SOVD server<br/>simulated in the PoC"]
+  subgraph CAR["Coil Raiden"]
+    screen["<b>Raiden screen</b><br/>owner: start, code, end"]
+    ecu["<b>Raiden ECU</b><br/>internet connected<br/>SOVD server<br/>simulated in the PoC"]
   end
   tech <-->|WSS + Cognito token| svc
   tech -->|sign in| cognito
@@ -55,8 +55,8 @@ One session service sits between the technician's browser and one internet-conne
 
 ```mermaid
 sequenceDiagram
-  participant O as Owner (in the car)
-  participant E as Car ECU (SOVD server)
+  participant O as Owner (in the Raiden)
+  participant E as Raiden ECU (SOVD server)
   participant S as Session service
   participant C as Cognito
   participant T as Technician (web app)
@@ -97,12 +97,12 @@ flowchart LR
   subgraph WS[Workshop]
     tb["<b>Technician</b><br/>browser"]
   end
-  subgraph CLOUD[Carmaker cloud]
+  subgraph CLOUD[Coil cloud]
     ss["<b>Session service</b><br/>codes, relay, log"]
   end
-  subgraph CAR[Car]
-    ce["<b>Car ECU</b><br/>SOVD server"]
-    oe["<b>Other ECUs</b><br/>real car only"]
+  subgraph CAR["Coil Raiden"]
+    ce["<b>Raiden ECU</b><br/>SOVD server"]
+    oe["<b>Other ECUs</b><br/>real Raiden only"]
   end
   tb <-->|"WSS<br/>Cognito token<br/>SSO + MFA"| ss
   ss <-->|"WSS + mTLS<br/>certificate per car<br/>car connects out"| ce
@@ -118,7 +118,7 @@ Each zone boundary is a trust boundary. The browser never talks to the car direc
 - Read-only requests in the PoC
 
 **Session service**
-- Accepts a car only over TLS 1.3 mTLS with a valid certificate (carrying its VIN) from the carmaker's certificate authority (a test one in the PoC)
+- Accepts a Raiden only over TLS 1.3 mTLS with a valid certificate (carrying its VIN) from Coil's certificate authority (a test one in the PoC)
 - Codes work once and expire after 10 minutes, a few wrong tries lock out the technician, and live sessions end automatically when the technician's ID token expires
 - Relays only read-only requests and bounded data-item streams (≥500 ms interval, max 5 streams per session), logging each request and stream start/stop: who, which car, what and when
 
@@ -141,7 +141,7 @@ flowchart LR
   style iot stroke:#c8371e,stroke-width:2px
 ```
 
-Production keeps the PoC's session connection and adds the always-on channel the car already has to the carmaker's backend. It carries status, the vehicle registry and certificates, and lets the backend tell a car to open a session when the owner isn't in it (with the owner's prior consent).
+Production keeps the PoC's session connection and adds the always-on channel every Coil Raiden already has to Coil's backend. It carries status, the vehicle registry and certificates, and lets the backend tell a Raiden to open a session when the owner isn't in it (with the owner's prior consent).
 
 ## What the prototype needs
 
@@ -149,11 +149,11 @@ Production keeps the PoC's session connection and adds the always-on channel the
 |---|---|
 | **Technician login** | Cognito user pool with a test user, on [Floci](https://github.com/floci-io/floci); company SSO isn't tested locally |
 | **Session service** | One service holding codes and sessions in memory, running as a single instance |
-| **Car** | A Go simulator acting as the internet-connected ECU: an SOVD-style API with an inline-4 engine simulator (`misfire <1-4> on\|off`, `misfire clear`), parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket |
-| **Car certificates** | A test certificate authority you create, with one certificate per test car |
+| **Car (`Raiden`)** | A Go simulator acting as the Raiden's internet-connected ECU: an SOVD-style API with an inline-4 engine simulator (`misfire <1-4> on\|off`, `misfire clear`), parked-car OBD-II/UDS signals, fault codes, and live telemetry streaming over WebSocket |
+| **Car certificates** | A test Coil certificate authority you create, with one certificate per test Raiden |
 | **Web app** | Sign-in, code entry, the fault snapshot view, a live inline-4 engine cutaway (**Watch engine**), on-demand requests, and live telemetry stream cards with sparklines |
 
-Nothing else from AWS is needed for the PoC. What it can't show realistically: real carmaker certificates and mobile-network delays.
+Nothing else from AWS is needed for the PoC. What it can't show realistically: real Coil factory certificates and mobile-network delays.
 
 ## Endpoints
 
@@ -220,7 +220,7 @@ Terminal C, the web app. Open http://localhost:5173 and sign in as `alice` / `Di
 cd web && npm install && npm run dev
 ```
 
-The web app shows `TSTCAR00000000001` and its components. Click **Watch engine** to stream the inline-4 cutaway; in the car console, try `misfire 3 on`, `misfire 1 off`, or `misfire clear` live, `drive` to end the session, and `park` to make the car ready for a new `start`.
+The web app shows the test **Coil Raiden** (`TSTCAR00000000001`) and its components. Click **Watch engine** to stream the inline-4 cutaway; in the car console, try `misfire 3 on`, `misfire 1 off`, or `misfire clear` live, `drive` to end the session, and `park` to make the car ready for a new `start`.
 
 Run the test suites (plus the optional live Floci Cognito integration test when Floci is running):
 
